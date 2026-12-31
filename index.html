@@ -1,0 +1,1482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>BLOCK KINGS 3D — Powered by Blood WASM</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden;
+      background: #0b0d14; color: #f6f4ef;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #game-wrap { position: relative; width: 100%; height: 100dvh; overflow: hidden; }
+    #gl-canvas { display: block; width: 100%; height: 100%; }
+
+    /* Top HUD */
+    #hud-top {
+      position: absolute; top: 0; left: 0; right: 0;
+      padding: max(10px, env(safe-area-inset-top)) 12px 8px;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+      pointer-events: none; z-index: 10;
+    }
+    .hud-panel {
+      background: rgba(14, 16, 24, 0.72);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px; padding: 8px 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+    #player-hud { width: min(195px, 47vw); }
+    .hud-name-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+    .hud-name { font-size: 12px; font-weight: 800; letter-spacing: 0.04em; color: #fff6e5; }
+    .hud-hp-num { font-size: 11px; font-weight: 700; color: #f7c96e; font-variant-numeric: tabular-nums; }
+    .bar-track { height: 9px; border-radius: 99px; background: rgba(255,255,255,0.12); overflow: hidden; margin-bottom: 4px; }
+    .bar-fill { height: 100%; border-radius: 99px; transition: width 0.08s linear; }
+    #bar-hp { background: linear-gradient(90deg, #e63946, #ff6b4a); width: 100%; }
+    .bar-track.sm { height: 5px; margin-bottom: 4px; }
+    #bar-stam { background: linear-gradient(90deg, #2ec4b6, #66e3d6); width: 100%; }
+    #bar-hype { background: linear-gradient(90deg, #f59e0b, #fde047); width: 0%; }
+    .hype-ready #bar-hype { box-shadow: 0 0 10px #fde047; animation: pulseBar 0.6s infinite alternate; }
+    @keyframes pulseBar { from { filter: brightness(1); } to { filter: brightness(1.35); } }
+
+    #center-hud {
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+      text-align: center;
+    }
+    #wave-pill {
+      font-size: 12px; font-weight: 800; letter-spacing: 0.08em;
+      padding: 5px 11px; border-radius: 99px;
+      background: rgba(14, 16, 24, 0.78);
+      border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d;
+    }
+    #combo-badge {
+      font-size: 15px; font-weight: 900; letter-spacing: 0.04em;
+      color: #ffdd67; text-shadow: 0 2px 10px rgba(0,0,0,0.85);
+      opacity: 0; transform: scale(0.85); transition: opacity 0.15s, transform 0.12s;
+    }
+    #combo-badge.show { opacity: 1; transform: scale(1); }
+
+    #right-hud { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: auto; }
+    .score-box { text-align: right; padding: 6px 10px; }
+    .score-lbl { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #a7b0c2; }
+    #score-val { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; color: #fff; }
+    .hud-btns { display: flex; gap: 6px; }
+    .mini-btn {
+      font-size: 11px; font-weight: 700; padding: 5px 9px; border-radius: 9px;
+      border: 1px solid rgba(255,255,255,0.18); background: rgba(14,16,24,0.78);
+      color: #f3f4f6; cursor: pointer; backdrop-filter: blur(6px);
+    }
+    .mini-btn.blood { border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+    .mini-btn:active { transform: scale(0.95); }
+
+    /* Floating Popups Layer */
+    #popups {
+      position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 12;
+    }
+    .pop {
+      position: absolute; font-weight: 900; font-size: 17px;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.9);
+      transform: translate(-50%, -50%);
+      animation: popFloat 0.72s ease-out forwards;
+      white-space: nowrap;
+    }
+    @keyframes popFloat {
+      0% { opacity: 1; transform: translate(-50%, -40%) scale(0.75); }
+      25% { opacity: 1; transform: translate(-50%, -75%) scale(1.15); }
+      100% { opacity: 0; transform: translate(-50%, -145%) scale(0.95); }
+    }
+
+    /* Mobile-First Touch Controls */
+    #joy-zone {
+      position: absolute; left: 0; bottom: 0; width: 46%; height: 42%;
+      z-index: 15; touch-action: none;
+    }
+    #joy-base {
+      position: absolute; left: max(22px, env(safe-area-inset-left)); bottom: max(26px, env(safe-area-inset-bottom));
+      width: 118px; height: 118px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,255,255,0.08) 0%, rgba(14,16,24,0.48) 100%);
+      border: 2px solid rgba(255,255,255,0.22);
+      display: flex; align-items: center; justify-content: center;
+      pointer-events: none;
+    }
+    #joy-knob {
+      width: 50px; height: 50px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #ffd98a, #e67e22);
+      border: 2px solid rgba(255,255,255,0.75);
+      box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+      transform: translate(0px, 0px);
+    }
+
+    #action-pad {
+      position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom));
+      width: 196px; height: 176px; z-index: 15; touch-action: none;
+    }
+    .act-btn {
+      position: absolute; border-radius: 50%; border: 2px solid rgba(255,255,255,0.28);
+      color: #fff; font-weight: 900; letter-spacing: 0.03em;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.25);
+      cursor: pointer; touch-action: none; transition: transform 0.06s;
+    }
+    .act-btn:active, .act-btn.pressed { transform: scale(0.91); filter: brightness(1.18); }
+    .act-sub { font-size: 9px; font-weight: 700; opacity: 0.82; margin-top: 1px; }
+
+    #btn-punch {
+      right: 4px; bottom: 8px; width: 76px; height: 76px; font-size: 13px;
+      background: radial-gradient(circle at 35% 30%, #ff6b57, #c81d25);
+    }
+    #btn-kick {
+      right: 88px; bottom: 16px; width: 64px; height: 64px; font-size: 12px;
+      background: radial-gradient(circle at 35% 30%, #fb923c, #c2410c);
+    }
+    #btn-block {
+      right: 12px; bottom: 92px; width: 62px; height: 62px; font-size: 11px;
+      background: radial-gradient(circle at 35% 30%, #38bdf8, #0369a1);
+    }
+    #btn-dodge {
+      right: 84px; bottom: 88px; width: 58px; height: 58px; font-size: 11px;
+      background: radial-gradient(circle at 35% 30%, #34d399, #047857);
+    }
+    #btn-special {
+      right: 148px; bottom: 68px; width: 54px; height: 54px; font-size: 10px;
+      background: radial-gradient(circle at 35% 30%, #fde047, #b45309);
+      color: #1c1205; opacity: 0.35; pointer-events: none;
+    }
+    #btn-special.ready {
+      opacity: 1; pointer-events: auto;
+      box-shadow: 0 0 22px rgba(253, 224, 71, 0.85), inset 0 1px 0 #fff;
+      animation: pulseBar 0.55s infinite alternate;
+    }
+
+    /* Banners & Overlays */
+    #banner {
+      position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%) scale(0.9);
+      font-size: clamp(24px, 7vw, 42px); font-weight: 900; letter-spacing: 0.08em;
+      color: #fde047; text-shadow: 0 4px 20px rgba(0,0,0,0.92);
+      pointer-events: none; opacity: 0; transition: opacity 0.2s, transform 0.2s; z-index: 18;
+      text-align: center; white-space: nowrap;
+    }
+    #banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+
+    .overlay {
+      position: absolute; inset: 0; z-index: 50;
+      display: flex; align-items: center; justify-content: center; padding: 18px;
+      background: rgba(8, 10, 16, 0.72); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      touch-action: manipulation; overflow-y: auto;
+    }
+    .overlay.hidden { display: none; }
+    .modal-card {
+      width: 100%; max-width: 390px;
+      background: rgba(18, 21, 32, 0.94);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 18px; padding: 20px; text-align: center;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+    }
+    .title-kicker {
+      display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: 0.12em;
+      padding: 4px 10px; border-radius: 99px; margin-bottom: 10px;
+      background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5;
+    }
+    .modal-title { margin: 0 0 6px; font-size: 28px; font-weight: 900; letter-spacing: 0.03em; color: #fff8eb; }
+    .modal-sub { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: #b8c1d1; }
+    .controls-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+      text-align: left; margin-bottom: 16px; font-size: 12px;
+    }
+    .ctrl-item {
+      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.09);
+      border-radius: 10px; padding: 8px 10px;
+    }
+    .ctrl-item b { color: #fcd34d; display: block; margin-bottom: 2px; font-size: 11px; }
+    .primary-btn {
+      width: 100%; padding: 13px 18px; border-radius: 12px; border: none;
+      background: linear-gradient(135deg, #ef4444, #f59e0b);
+      color: #fff; font-size: 15px; font-weight: 900; letter-spacing: 0.05em;
+      cursor: pointer; box-shadow: 0 8px 24px rgba(239, 68, 68, 0.38);
+    }
+    .primary-btn:active { transform: scale(0.97); }
+    .code-box {
+      text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; line-height: 1.45; background: #0c0e16;
+      border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
+      padding: 10px; max-height: 210px; overflow: auto; color: #e2e8f0;
+      margin: 10px 0 14px; white-space: pre;
+    }
+    .stat-row {
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-bottom: 10px;
+    }
+    .stat-pill {
+      background: rgba(255,255,255,0.06); border-radius: 9px; padding: 7px 6px;
+    }
+    .stat-pill span { display: block; font-size: 10px; color: #9ca3af; }
+    .stat-pill strong { font-size: 13px; color: #fde047; font-variant-numeric: tabular-nums; }
+    #kb-hint {
+      position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+      font-size: 11px; color: rgba(255,255,255,0.45); pointer-events: none; z-index: 11;
+      display: none; white-space: nowrap;
+    }
+    @media (hover: hover) and (min-width: 768px) {
+      #kb-hint { display: block; }
+    }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="gl-canvas"></canvas>
+
+  <!-- Top Mobile HUD -->
+  <div id="hud-top">
+    <div id="player-hud" class="hud-panel">
+      <div class="hud-name-row">
+        <span class="hud-name">DRE &bull; BLOCK KING</span>
+        <span id="hp-text" class="hud-hp-num">100 / 100</span>
+      </div>
+      <div class="bar-track"><div id="bar-hp" class="bar-fill"></div></div>
+      <div class="bar-track sm"><div id="bar-stam" class="bar-fill"></div></div>
+      <div class="bar-track sm"><div id="bar-hype" class="bar-fill"></div></div>
+    </div>
+
+    <div id="center-hud">
+      <div id="wave-pill">WAVE 1</div>
+      <div id="combo-badge">3x COMBO!</div>
+    </div>
+
+    <div id="right-hud">
+      <div class="hud-panel score-box">
+        <div class="score-lbl">Score</div>
+        <div id="score-val">0</div>
+      </div>
+      <div class="hud-btns">
+        <button id="btn-blood-info" class="mini-btn blood" type="button">BLOOD WASM</button>
+        <button id="btn-sfx" class="mini-btn" type="button">SFX: ON</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="popups"></div>
+  <div id="banner">WAVE 1</div>
+
+  <!-- Left Virtual Joystick Zone -->
+  <div id="joy-zone">
+    <div id="joy-base"><div id="joy-knob"></div></div>
+  </div>
+
+  <!-- Right Action Cluster -->
+  <div id="action-pad">
+    <button id="btn-special" class="act-btn" type="button">FURY<span class="act-sub">100%</span></button>
+    <button id="btn-dodge" class="act-btn" type="button">DODGE<span class="act-sub">ROLL</span></button>
+    <button id="btn-block" class="act-btn" type="button">BLOCK<span class="act-sub">PARRY</span></button>
+    <button id="btn-kick" class="act-btn" type="button">KICK<span class="act-sub">HEAVY</span></button>
+    <button id="btn-punch" class="act-btn" type="button">PUNCH<span class="act-sub">COMBO</span></button>
+  </div>
+
+  <div id="kb-hint">Desktop: WASD Move &bull; J Punch &bull; K Kick &bull; L/Shift Block/Parry &bull; Space Dodge &bull; U Fury</div>
+
+  <!-- Title Overlay -->
+  <div id="title-overlay" class="overlay">
+    <div class="modal-card">
+      <div class="title-kicker">COMPILED WITH BLOOD v0.0.28 &rarr; WASM</div>
+      <h1 class="modal-title">BLOCK KINGS 3D</h1>
+      <p class="modal-sub">
+        Hold down the block at golden hour. Physics, combos, perfect parries, and enemy AI run inside a real <strong style="color:#fff">24 KB Blood WebAssembly</strong> engine!
+      </p>
+      <div class="controls-grid">
+        <div class="ctrl-item"><b>LEFT THUMB</b>Move &amp; Aim in 3D</div>
+        <div class="ctrl-item"><b>PUNCH &times;3</b>Jab &rarr; Cross &rarr; Uppercut</div>
+        <div class="ctrl-item"><b>TAP BLOCK</b>Perfect Parry Stuns!</div>
+        <div class="ctrl-item"><b>KICK / FURY</b>Heavy Sweep &amp; 360&deg; Blast</div>
+      </div>
+      <button id="btn-start" class="primary-btn" type="button">STEP ON THE BLOCK</button>
+    </div>
+  </div>
+
+  <!-- KO / Game Over Overlay -->
+  <div id="ko-overlay" class="overlay hidden">
+    <div class="modal-card">
+      <div class="title-kicker">KNOCKED OUT</div>
+      <h2 class="modal-title">RUN IT BACK</h2>
+      <div class="stat-row">
+        <div class="stat-pill"><span>Wave</span><strong id="ko-wave">1</strong></div>
+        <div class="stat-pill"><span>KOs</span><strong id="ko-kos">0</strong></div>
+        <div class="stat-pill"><span>Score</span><strong id="ko-score">0</strong></div>
+      </div>
+      <button id="btn-retry" class="primary-btn" type="button">FIGHT AGAIN</button>
+    </div>
+  </div>
+
+  <!-- Blood WASM Inspector Modal -->
+  <div id="blood-overlay" class="overlay hidden">
+    <div class="modal-card" style="max-width:440px">
+      <div class="title-kicker">LIVE BLOOD WASM ENGINE</div>
+      <div class="stat-row">
+        <div class="stat-pill"><span>WASM Size</span><strong id="wasm-size">24 KB</strong></div>
+        <div class="stat-pill"><span>Sim Tick</span><strong id="wasm-us">0.0 &micro;s</strong></div>
+        <div class="stat-pill"><span>Tests</span><strong>3/3 PASS</strong></div>
+      </div>
+      <p class="modal-sub" style="margin-bottom:6px;font-size:12px">
+        Zero-GC ownership-checked <code>main.blood</code> compiled via <code>blood build --target wasm32-unknown-unknown --emit cdylib</code> sharing a 136-float buffer directly with WebGL.
+      </p>
+      <div class="code-box" id="blood-src-preview"></div>
+      <button id="btn-close-blood" class="primary-btn" type="button">BACK TO FIGHT</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const BLOOD_WASM_B64 = "AGFzbQEAAAABhQEUYAJ/fgBgAABgAn9/AX9gAX8AYAJ/fwBgAAF/YAV/fn5+fgBgAX4AYAN/f34AYAZ/f319fX0Bf2ACfX0BfWABfQF9YAF/AX1gAn99AX9gBX99fX1/AX9gCH99fX19f31/AX9gBH9+fX0Bf2AGf35/fX1/AGADf39/AX9gBn9/fX19fwF/Ax8eAQIDAQIEBQYBBAQEBwEIAwkKCwwNDgUPEAIRAhITBAUBcAEBAQUDAQARBgkBfwFBgIDAAAsHhgEJBm1lbW9yeQIAEV9fd2FzbV9jYWxsX2N0b3JzAAALYmxvb2RfYWxsb2MABApibG9vZF9mcmVlAAUVX19ibG9vZF9sYXN0X3RyYXBfcHRyAAYJc3RhdGVfbGVuABYOZ2FtZV9uZXh0X3dhdmUAGQlnYW1lX2luaXQAHAlnYW1lX3N0ZXAAHQqBtgEeAgAL7RMGBX8CfgF/An4BfwJ+QQAhAgJAIAFBgICAgARLDQAgAWlBAUcNACAAQQEgAEEBSxshAwJAAkAgAEHoA0sNACABQRBLDQAgA0EXaiIAQXBxIQMCQCAAQQR2IgRBAnRBrIDAAGoiBSgCACIBRQ0AIAUgASgCCCICNgIAAkACQCACRQ0AIAJBADYCBAwBCyAAQQh2IgJBAnRB7IzAAGoiACAAKAIAQX4gBEEPcXdxIgA2AgAgAA0AQQBBACgC0I1AQX4gAndxNgLQjUALIAFBCGohAiABQcyCyZEENgIEIAEgA0EDcjYCACABIANqIgEgASgCAEECcjYCAAwDCyAEQQFqIQZCDyEHDAELIAMgAUEQIAFBEEsbIgBqIgEgA0kNASABQQBIDQECQAJAIANBF2oiAUFwcSIDQf8DSw0AIAFBBHYhBgwBCyADQRsgA2ciAWt2QQ9xIAFBBHRrQYADaiEGCyAArUJ/fCEHC0IYQaCSwACtQhd8QvD///8fg0J4fEGgksAAQRBJGyIIpyEJIAdCCHwhCiAHQn+FIQcgA0F4aq0hCwJAAkACQAJAIAZBjwNLDQBBACEFQQAoAtCNQCEMIAYhAQJAAkADQAJAAkBBfyABQQ9xdCABQQR2IgJBAnRB7IzAAGooAgBxIgBFDQAgAGggAUHwA3FyIQAMAQtBfiACdCAMcSIBRQ0CIAFoIgFBAnRB7IzAAGooAgBoIAFBBHRyIQALAkACQCAAQQJ0QayAwABqKAIAIgENAEEBIQIMAQsCQCABKAIAIgRBcHEiAiADSQ0AIAogAa0iDXwgB4MiDiALfCACrSANfFgNBAsCQCABKAIIIgENACABRSECDAELAkAgASgCACIEQXBxIgIgA0kNACAKIAGtIg18IAeDIg4gC3wgAq0gDXxYDQQLAkAgASgCCCIBDQAgAUUhAgwBCwJAIAEoAgAiBEFwcSICIANJDQAgCiABrSINfCAHgyIOIAt8IAKtIA18WA0ECwJAIAEoAggiAQ0AIAFFIQIMAQsCQCABKAIAIgRBcHEiAiADSQ0AIAogAa0iDXwgB4MiDiALfCACrSANfFgNBAsCQCABKAIIIgENACABRSECDAELAkAgASgCACIEQXBxIgIgA0kNACAKIAGtIg18IAeDIg4gC3wgAq0gDXxYDQQLAkAgASgCCCIBDQAgAUUhAgwBCwJAIAEoAgAiBEFwcSICIANJDQAgCiABrSINfCAHgyIOIAt8IAKtIA18WA0ECwJAIAEoAggiAQ0AIAFFIQIMAQsCQCABKAIAIgRBcHEiAiADSQ0AIAogAa0iDXwgB4MiDiALfCACrSANfFgNBAsCQCABKAIIIgENACABRSECDAELAkAgASgCACIEQXBxIgIgA0kNACAKIAGtIg18IAeDIg4gC3wgAq0gDXxYDQQLIAEoAghFIQILIABBAWohASAFIAJBAXNyIQUgAEGOA00NAAsLQQAhAgJAQQAoAqSAQCIBDQAgCELo////D1YNBgsgAUUhBAJAIApBACgCqIBAIgIgASAJIAEbIgAgAhsiAa18IAeDIg4gC3wiDSAArSIIVg0AIAghDQwDCwJAIA1C8P///w9WDQAgDadBf2pBEHYiAj8AIgxJDQMgAiAMa0EBakAAQX9HDQMLQQAhAiAFQQFxRQ0FQQAoAtCNQCEMA0ACQAJAQX8gBkEPcXQgBkEEdiIAQQJ0QeyMwABqKAIAcSIBRQ0AIAFoIAZB8ANxciEFDAELAkBBfiAAdCAMcSIBDQBBAA8LIAFoIgFBAnRB7IzAAGooAgBoIAFBBHRyIQULAkAgBUECdEGsgMAAaigCACIBRQ0AQX4hAANAAkAgASgCACIEQXBxIgIgA0kNACAKIAGtIg18IAeDIg4gC3wgAq0gDXxYDQQLIABFDQEgAEF/aiEAIAEoAggiAQ0ACwsgBUEBaiEGQQAhAiAFQY4DSw0GDAALCwJAAkBBACgCqIBAIAFHDQBBAEEANgKogEAMAQsgASgCBCEAAkAgASgCCCIFRQ0AIAUgADYCBAsCQCAARQ0AIAAgBTYCCAwBCwJAAkAgAkH/A0sNACAEQQR2IQAMAQsgAkEbIAJnIgBrdkEPcSAAQQR0a0GAA2ohAAsgAEECdEGsgMAAaiAFNgIAIAUNACAAQQR2IgRBAnRB7IzAAGoiBSAFKAIAQX4gAEEPcXdxIgA2AgAgAA0AQQAgDEF+IAR3cTYC0I1ACyACIAFqIQIMAwtBACECQQAoAqSAQCEAAkAgCELp////D1QNACAARQ0EQQAhAgJAIApBACgCqIBAIgEgACABGyIBrXwgB4MiDiALfCINIACtIgpWDQAgCiENDAMLIA1C8P///w9WDQQgDadBf2pBEHYiAD8AIgVJDQIgACAFa0EBakAAQX9GDQQMAgsgAEUhBAJAIApBACgCqIBAIgEgACAJIAAbIgAgARsiAa18IAeDIg4gC3wiDSAArSIKVg0AIAohDQwBC0EAIQIgDULw////D1YNAyANp0F/akEQdiIFPwAiDEkNACAFIAxrQQFqQABBf0YNAwsgBEUNAEEAIAA2AqCAQAtBACANpyICNgKkgEBBAEEANgKogEALIA6nIgVBeGoiAEHMgsmRBDYCBCAAQQNBASAAIAFGIgQbIANyNgIAIAAgA2ohAwJAIAQNACABIAAgAWsiBEECcjYCACAFQXRqIAQ2AgACQCAAQQAoAqSAQEcNAEEAIAE2AqiAQCABQQA2AgQMAQsCQAJAIARB/wNLDQAgBEEEdiEEDAELIARBGyAEZyIMa3ZBD3EgDEEEdGtBgANqIQQLIAEgBEECdEGsgMAAaiIGKAIAIgw2AgggAUEANgIEIAYgATYCAAJAAkAgDEUNACAMIAE2AgQMAQtBAEEAKALQjUBBASAEQQR2IgF0cjYC0I1AIAFBAnRB7IzAAGoiASABKAIAQQEgBEEPcXRyNgIACyAAIAAoAgBBfXE2AgALAkAgAiADRg0AIAMgAiADayIBQQJyNgIAIAJBfGogATYCAAJAIAJBACgCpIBARw0AQQAgAzYCqIBAIANBADYCBCAFDwsCQAJAIAFB/wNLDQAgAUEEdiEBDAELIAFBGyABZyIAa3ZBD3EgAEEEdGtBgANqIQELIAMgAUECdEGsgMAAaiIEKAIAIgA2AgggA0EANgIEIAQgAzYCAAJAAkAgAEUNACAAIAM2AgQMAQtBAEEAKALQjUBBASABQQR2IgB0cjYC0I1AIABBAnRB7IzAAGoiACAAKAIAQQEgAUEPcXRyNgIACyACIAIoAgBBfXE2AgAgBQ8LAkBBACgCpIBAIAJHDQBBAEEANgKogEAgBQ8LIAIgAigCAEECcjYCACAFDwsgAgvEBgEFfwJAAkAgAEUNACAAQRBJDQEgAEEPcQ0BQQAoAqSAQCIBIABNDQEgAEF4aiICQQAoAqCAQEkNASACRQ0BIAIoAgRBzILJkQRHDQEgAigCACIDQQ1xQQFHDQEgA0FwcSIEQX9qIAEgAmtPDQEgAkIANwIAAkAgA0ECcQ0AAkACQEEAKAKogEAgAiAAQXRqKAIAIgBrIgJHDQBBAEEANgKogEAMAQsgAigCBCEDAkAgAigCCCIBRQ0AIAEgAzYCBAsCQCADRQ0AIAMgATYCCAwBCwJAAkAgAEH/A0sNACAAQQR2IQMMAQsgAEEbIABnIgNrdkEPcSADQQR0a0GAA2ohAwsgA0ECdEGsgMAAaiABNgIAIAENACADQQR2IgVBAnRB7IzAAGoiASABKAIAQX4gA0EPcXdxIgM2AgAgAw0AQQBBACgC0I1AQX4gBXdxNgLQjUALIAAgBGohBAsCQCAEIAJqIgBBACgCpIBATw0AIAAoAgAiA0EBcQ0AIANBcHEhAQJAAkBBACgCqIBAIABHDQBBAEEANgKogEAMAQsgACgCBCEFAkAgACgCCCIARQ0AIAAgBTYCBAsCQCAFRQ0AIAUgADYCCAwBCwJAAkAgAUH/A0sNACADQQR2IQMMAQsgAUEbIAFnIgNrdkEPcSADQQR0a0GAA2ohAwsgA0ECdEGsgMAAaiAANgIAIAANACADQQR2IgVBAnRB7IzAAGoiACAAKAIAQX4gA0EPcXdxIgA2AgAgAA0AQQBBACgC0I1AQX4gBXdxNgLQjUALIAEgBGoiBCACaiEACyACIARBAnI2AgAgAEF8aiAENgIAAkAgAEEAKAKkgEBHDQBBACACNgKogEAgAkEANgIEDwsCQAJAIARB/wNLDQAgBEEEdiEEDAELIARBGyAEZyIDa3ZBD3EgA0EEdGtBgANqIQQLIAIgBEECdEGsgMAAaiIBKAIAIgM2AgggAkEANgIEIAEgAjYCAAJAAkAgA0UNACADIAI2AgQMAQtBAEEAKALQjUBBASAEQQR2IgJ0cjYC0I1AIAJBAnRB7IzAAGoiAiACKAIAQQEgBEEPcXRyNgIACyAAIAAoAgBBfXE2AgALDwsQAwALBQAQCAALSAEBfwJAQQAoAoCSQCICQQNxRQ0AQQBBAjYCgJJAAAALQQAgAkEBcjYCgJJAIAAgARABIQFBAEEAKAKAkkBBfnE2AoCSQCABC0IBAX8CQEEAKAKAkkAiAkEDcUUNAEEAQQI2AoCSQAAAC0EAIAJBAXI2AoCSQCAAEAJBAEEAKAKAkkBBfnE2AoCSQAsHAEHUjcAAC3UBAn4gACADQiCIIgUgAUIgiCIGfiACIAN+fCAEIAF+fCADQv////8PgyIDIAFC/////w+DIgF+IgJCIIggAyAGfnwiA0IgiHwgA0L/////D4MgBSABfnwiAUIgiHw3AwggACABQiCGIAJC/////w+DhDcDAAu9AQEFf0EAIQBBACgCjIBAQYyAwABqIgEtAAAhAkEAKAKQgEAhAwJAAkAgAkEBRw0AIAEoAABBgYTJAUYNAQsDQCABIABqIQIgAEEBaiIEIQAgAi0AAA0AC0EAQRM2AtSNQEEAIAM2AtiNQEEAIAE2AtyNQEEAIARBf2o2AuCNQEEAQQI2AoCSQAAAC0EAQRM2AtSNQEEAIAM2AtiNQEEAIAEoAAQ2AtyNQEEAQQA2AuCNQEEAQQI2AoCSQAAACzEAQQBBATYC1I1AQQAgATYC2I1AQQAgADYC3I1AQQBBADYC4I1AQQBBAjYCgJJAAAALMQBBAEEENgLUjUBBACABNgLYjUBBACAANgLcjUBBAEEANgLgjUBBAEECNgKAkkAAAAsxAEEAQQk2AtSNQEEAIAE2AtiNQEEAIAA2AtyNQEEAQQA2AuCNQEEAQQI2AoCSQAAAC1QBAX8CQEEAKAKIkkAiAUUNAANAIAEpAwggAFQNAUGIksAAIAEoAgA2AgAgASgCECABKQMYIAEoAiARAABBiJLAACgCACIBDQALC0EAIAA3A/CNQAsqAQF/AkBBACgC6I1AIgBFDQBB6I3AAEEANgIAQQBCADcD8I1AIAAQAgsLVAEBfwJAQQAoAoCSQCIDQQNxRQ0AQQBBAjYCgJJAAAALQQAgA0EBcjYCgJJAQQAoApCSQCEDIAAgAjcDGCAAIAE2AiAgACADNgIAQQAgADYCkJJACx8AQQAgACgCADYCkJJAQQBBACgCgJJAQX5xNgKAkkALigECAX4BfwJAAkAgACkDCCIGQglYDQAgACgCACIAQSRqIgcgByoCAPwBIAFyszgCACAGQg1YDQECQCAAQTRqIgEqAgAgBV9FDQAgASAFOAIAIABBMGogBDgCACAAQSxqIAM4AgAgAEEoaiACOAIAC0EADwtB3N3a+wFBAhAKAAtB3N3a+wFBERAKAAunAQEBfQJAAkAgAUMAAAAAXA0AQ9sPyT8hASAAQwAAAABeDQFD2w/Jv0MAAAAAIABDAAAAAF0bDwsgAIwgACAAQwAAAABdG0O9N4Y1kiECAkACQCABQwAAAABgRQ0AIAEgApMgAiABkpUhAUPbD0k/IQIMAQsgAiABkiACIAGTlSEBQ+TLFkAhAgsgAiABQ9sPSb+UkiIBjCABIABDAAAAAF0bIQELIAELogEBAX1DAAAAACEBAkAgAEMAAAAAXw0AIABDAAAAP5RDAACAPyAAQwAAgD9eGyIBIAAgAZWSQwAAAD+UIgEgACABlZJDAAAAP5QiASAAIAGVkkMAAAA/lCIBIAAgAZWSQwAAAD+UIgEgACABlZJDAAAAP5QiASAAIAGVkkMAAAA/lCIBIAAgAZWSQwAAAD+UIgEgACABlZJDAAAAP5QhAQsgAQuiAQMBfwJ+AX0jAEEQayIBJAACQAJAAkAgACkDCEIOWA0AIAEgACgCACIAQThqKgIA/AVCAEKNzOUAQgAQByABKQMIUEUNASABKQMAIgJC3+a74wN8IgMgAlQNAiAAQThqIANC////B4O1IgQ4AgAgAUEQaiQAIARDAACAM5QPC0G824CVBkECEAoAC0G824CVBkEIEAkAC0G824CVBkEHEAkAC9UhEQF/AX4BfwN9AX8EfRd/BH4EfwN9AX8CfQF/An0BfwF9An8jAEEgayICJAACQCAAKQMIIgNCEFgNAAJAIANCElgNAAJAIANCG1gNAAJAIANCb3xCF1gNACAAKAIAIgRBwABqKgIAIQUgBEHIAGoqAgAhBiAEQewAaioCACEHQQAhCAJAAkAgBEGgAWoqAgBDAAAAP15FDQAgA0IzWA0BIARBzAFqKgIAIglDAABAQFsgCUMAAIBAW3IhCAsgA0JXfEIYVA0BAkAgBEGAAmoqAgBDAAAAP15FDQAgA0LMAFQNASAIIARBrAJqKgIAIglDAABAQFsgCUMAAIBAW3JqIQgLIANCv398QhhUDQECQCAEQeACaioCAEMAAAA/XkUNACADQuQAVA0BIAggBEGMA2oqAgAiCUMAAEBAWyAJQwAAgEBbcmohCAsgA0Knf3xCGFQNAQJAIARBwANqKgIAQwAAAD9eRQ0AIANC/ABUDQEgCCAEQewDaioCACIJQwAAQEBbIAlDAACAQFtyaiEIC0MAAIA/QwAAAAAgAUMAACBBlCIJIAlDAAAAAF0bIgkgCUMAAIA/XhshCkMAAIA/QwAAAAAgAUMAAABBlCIJIAlDAAAAAF0bIgkgCUMAAIA/XhshCyABQwAAkEGUIQwgBEGsAWohDSAEQbgBaiEOIARBvAFqIQ8gBEG0AWohECAEQSRqIREgBEE0aiESIARBMGohEyAEQSxqIRQgBEEoaiEVIARBiAFqIRYgBEGEAWohFyAEQRBqIRggBEEYaiEZIARB5ABqIRogBEHUAGohGyAEQcwAaiEcIARBFGohHSAEQdwAaiEeIARBjAFqIR8gBEH0AGohICAEQewAaiEhIARBHGohIiAEQThqISNCACEkQgAhJQJAAkADQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAICVCGH4iJkIofCInIANaDQAgBCAnp0ECdGoqAgBDAAAAP15FDQ8gJkI5fCInIANaDQECQCAEICenQQJ0aiIoKgIAIglDAAAAAF5FDQAgKEMAAAAAIAkgAZMiCSAJQwAAAABdGzgCAAsCQCAEICanQQJ0IilqIipB3AFqIisqAgAiLEMAAAAAXkUNACArQwAAAAAgLCABkyIJIAlDAAAAAF0bIiw4AgALQwAAAAAhLSAqQcwBaiIoKgIAIS4CQCAFICpBqAFqIi8qAgAiMJMiMSAxlCAGICpBsAFqIjIqAgAiM5MiNCA0lJIiCUMAAAAAXw0AIAlDAAAAP5RDAACAPyAJQwAAgD9eGyItIAkgLZWSQwAAAD+UIi0gCSAtlZJDAAAAP5QiLSAJIC2VkkMAAAA/lCItIAkgLZWSQwAAAD+UIi0gCSAtlZJDAAAAP5QiLSAJIC2VkkMAAAA/lCItIAkgLZWSQwAAAD+UIi0gCSAtlZJDAAAAP5QhLQsgMSAtlUMAAAAAIC1DzcxMPV4iNRshMQJAAkAgNCAtlUMAAIA/IDUbIjRDAAAAAFwNAEPbD8k/IQkgMUMAAAAAXg0BQ9sPyb9DAAAAACAxQwAAAABdGyEJDAELIDGMIDEgMUMAAAAAXSI1G0O9N4Y1kiEJAkACQCA0QwAAAABgRQ0AIDQgCZMgNCAJkpUhCUPbD0k/ITYMAQsgNCAJkiAJIDSTlSEJQ+TLFkAhNgsgNiAJQ9sPSb+UkiIJjCAJIDUbIQkLAkAgLkMAAABBXA0AICpB0AFqIjUgNSoCACABkjgCACAqQbQBaiI1IDUqAgBDrkdhP5Q4AgAgKkG8AWoiNSA1KgIAQ65HYT+UOAIADAwLAkACQAJAIC5DAADAQFsNACAuQwAA4EBbDQAgLkMAAEBAXA0CIAkgKkHAAWoiNSoCACItkyIJQ9sPSUBeDQEMDQsgKkHQAWoiNSA1KgIAIAGSIgk4AgAgKkG0AWoiNSA1KgIAQz0KVz+UOAIAICpBvAFqIjUgNSoCAEM9Clc/lDgCAEMAAIA/IS0gCSAqQdQBaioCAGANCwwNCwNAIAlD2w/JwJIiCUPbD0lAXg0ADAwLCyAuQwAAgEBbDQgCQCAuQwAAoEBcDQAgKkHQAWoiNSA1KgIAIAGSIgk4AgAgKkG0AWoiNSA1KgIAQ83MTD+UOAIAICpBvAFqIjUgNSoCAEPNzEw/lDgCACAJICpB1AFqIjUqAgBgRQ0MIChCgICAgAQ3AgAgAkEQaiAjKgIA/AVCAEKNzOUAQgAQByACKQMYUEUNAyACKQMQIiZC3+a74wN8IicgJlQNBCAjICdC////B4O1Igk4AgAgNSAJQwAAgDOUQ5qZGT+UQ2ZmJj+SOAIAIAIgCfwFQgBCjczlAEIAEAcgAikDCFBFDQUgAikDACImQt/mu+MDfCInICZUDQYgIyAnQv///weDtSIJOAIAICsgCUMAAIAzlEMzMzM/lENmZiY/kjgCAAwMCyAJICpBwAFqIjUqAgAiLpMiCUPbD0lAXg0GDAcLQd2tlBVB0wAQCgALQd2tlBVB3AAQCgALQbzbgJUGQQgQCQALQbzbgJUGQQcQCQALQbzbgJUGQQgQCQALQbzbgJUGQQcQCQALA0AgCUPbD8nAkiIJQ9sPSUBeDQALCwJAIAlD2w9JwF1FDQADQCAJQ9sPyUCSIglD2w9JwF0NAAsLAkAgLiALIAmUkiIJQ9sPSUBeRQ0AA0AgCUPbD8nAkiIJQ9sPSUBeDQALCwJAIAlD2w9JwF1FDQADQCAJQ9sPyUCSIglD2w9JwF0NAAsLIDUgCTgCAAJAICZCP3wiJiADWg0AIAQgJqdBAnRqKgIAIQkCQCAtICpB+AFqKgIAIi5DZmaGP5ReRQ0AICpBvAFqIDQgCZQ4AgAgKkG0AWogMSAJlDgCACAoQYCAgPwDNgIADAULAkACQCAIDQAgLEMAAAAAX0UNACAHQwAAEEFcDQELIChBgICAgAQ2AgAgKkHQAWoiNSA1KgIAIAGSOAIAICpBvAFqIAkgNEMAAAC/Q5qZGT4gLSAuQwAAQD+UXRsiLZQgMSAqQeABaioCACIulEPsUTg/lJKUQwAAQD+UOAIAICpBtAFqIAkgMSAtlCAuIDSUQ+xROD+Uk5RDAABAP5Q4AgAMBQsgKEKAgICCBDcCACAAEBMhCSAqQbwBakEANgIAICpBtAFqQQA2AgAgKkHoAWpDAACAP0MAAAAAIAlDUrgeP14iNRs4AgAgKkHUAWpDuB4FP0Ncj8I+ICpBpAFqKgIAQwAAwD9eGyIJQylcDz6SIAkgNRs4AgBBASEIDAQLQd2tlBVBtgcQCgALICpB0AFqIjUgNSoCACABkiIJOAIAIBAgKWoiKyArKgIAQ/YoXD+UOAIAIA8gKWoiNyA3KgIAQ/YoXD+UOAIAAkAgKkHYAWoiOCoCAEMAAAA/XUUNACAJQ+xRuD1gRQ0AIDhBgICA/AM2AgACQAJAICZCPnwiJiADWg0AIC0gBCAmp0ECdGoqAgBDMzOzPpJfRQ0CIAdDAAAQQVsNAiAWKgIAQwAAAABfRQ0CICpB9AFqKgIAIQkgB0MAAMBAXA0BAkAgFyoCAEMAAAAAXkUNACAqQdQBakGz5sz+AzYCACAoQoCAgIcENwIAICsgMUMAAJDAlDgCACA3IDRDAACQwJQ4AgAgGELNmbPuo+H10T43AgAgBEEEaiIrICsqAgBDAAAWQ5I4AgAgGUMAAMhCIBkqAgBDAADgQZIiCSAJQwAAyEJeGzgCACARIBEqAgD8AUEEcrM4AgAgEioCAEMAAAAAX0UNAyASQQA2AgAgEyAGOAIAIBRB5syZ/QM2AgAgFSAFOAIADAMLIBoqAgAiLUMAAEBBYEUNASAbIDRDZmYmQJQ4AgAgHCAxQ2ZmJkCUOAIAIB1Bj4XX7wM2AgAgGkMAAAAAIC1DAABgwZIiLSAtQwAAAABdGzgCACAeQwAAgD8gHioCACAJQ65HYT6UIgmTIi0gLUMAAIA/XRs4AgAgAEEIIAVDAACgPyAGIAkQEBoMAgtB3a2UFUGQBBAKAAsgH0GAgID0AzYCACAbIDRDzcyMQJQ4AgAgHCAxQ83MjECUOAIAIARBCGpBADYCACAYQo+F1+ujs+bMPjcCACAeQwAAAAAgHioCACAJkyItIC1DAAAAAF0bIi04AgAgESARKgIA/AFBwAByszgCAAJAIBIqAgAgCV9FDQAgEiAJOAIAIBMgBjgCACAUQYCAgP0DNgIAIBUgBTgCAAsCQCAtQwAAAABfDQAgIEGpuL30AzYCACAhQoCAgIgENwIADAELICJBgICA/AM2AgAgIUKAgMCIBDcCAAsgKCoCACIJQwAAgEBcDQNDAACgQCEtIDUqAgAgKkHUAWoiKyoCAGBFDQILICpB0AFqQQA2AgAgKCAtOAIAICtB5syZ9wM2AgAMAwsCQCAJQ9sPScBdRQ0AA0AgCUPbD8lAkiIJQ9sPScBdDQALCwJAIC0gCiAJlJIiCUPbD0lAXkUNAANAIAlD2w/JwJIiCUPbD0lAXg0ACwsCQCAJQ9sPScBdRQ0AA0AgCUPbD8lAkiIJQ9sPScBdDQALCyA1IAk4AgAgKkHQAWoiNSA1KgIAIAGSIgk4AgAgECApaiI1IDUqAgBDFK5HP5Q4AgAgDyApaiIrICsqAgBDFK5HP5Q4AgAgCSAqQdQBaiI3KgIAYEUNACA3Qqm4vfQDNwIAIChCgICAhAQ3AgAgNSAxQ5qZWUCUOAIAICsgNEOamVlAlDgCACARIBEqAgD8AUGAAXKzOAIAIBIqAgBDAAAAAF9FDQAgEkEANgIAIBMgMzgCACAUQZqz5vwDNgIAIBUgMDgCAAsgKCoCACEJCyAJQwAAAEFbDQELQgAhJiAEISgDQAJAICQgJlENACAmQih8IANaDQUgKEGgAWoqAgBDAAAAP15FDQAgJkIzfCADWg0GIChBzAFqKgIAQwAAAEFbDQAgLyoCACAoQagBaioCAJMiLSAtlCAyKgIAIChBsAFqKgIAkyIxIDGUkiIJQwAAAABfDQAgCUMAAAA/lEMAAIA/IAlDAACAP14bIjQgCSA0lZJDAAAAP5QiNCAJIDSVkkMAAAA/lCI0IAkgNJWSQwAAAD+UIjQgCSA0lZJDAAAAP5QiNCAJIDSVkkMAAAA/lCI0IAkgNJWSQwAAAD+UIjQgCSA0lZJDAAAAP5QiNCAJIDSVkkMAAAA/lCIJQzMzkz9dRQ0AIAlDCtcjPF5FDQAgKkG0AWoiNSAtIAmVQzMzkz8gCZNDMzNzQJQiLZQgNSoCAJI4AgAgKkG8AWoiNSAxIAmVIC2UIDUqAgCSOAIACyAoQeAAaiEoICZCGHwiJkLgAFINAAsLIA4gKWoiKCAoKgIAIAyTIgk4AgAgDSApaiIpICkqAgAgCSABlJIiCTgCACAvQ5qZ2UBDmpnZwCAvKgIAICpBtAFqKgIAIAGUkiItIC1DmpnZwF0bIi0gLUOamdlAXhs4AgAgMkMzM5NAQzMzk8AgMioCACAqQbwBaioCACABlJIiLSAtQzMzk8BdGyItIC1DMzOTQF4bOAIAIAlDAAAAAF1FDQAgKEEANgIAIClBADYCAAsgJEIYfCEkICVCAXwiJUIEUg0ACyACQSBqJABBAA8LQd2tlBVBqgkQCgALQd2tlBVBsQkQCgALQd2tlBVBKBAKAAtB3a2UFUEgEAoAC0HdrZQVQQkQCgALQd2tlBVBBRAKAAtB3a2UFUEBEAoAC6Q7CAF+AX8DfQJ/AX0BfwJ+AX0CQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAIAApAwgiBUIbWA0AAkAgACgCACIGQewAaioCACIHQwAAEEFcDQAgBUIcUQ0PIAZB8ABqIgAgACoCACABkjgCAEEADwsgBUIgWA0BAkAgBkGAAWoiBioCACIIQwAAAABeRQ0AIAZDAAAAACAIIAGTIgggCEMAAAAAXRs4AgAgACkDCCEFCyAFQiFYDQICQCAAKAIAQYQBaiIGKgIAIghDAAAAAF5FDQAgBkMAAAAAIAggAZMiCCAIQwAAAABdGzgCACAAKQMIIQULIAVCIlgNAwJAIAAoAgBBiAFqIgYqAgAiCEMAAAAAXkUNACAGQwAAAAAgCCABkyIIIAhDAAAAAF0bOAIAIAApAwghBQsgBUIjWA0EAkAgACgCAEGMAWoiBioCACIIQwAAAABeRQ0AIAZDAAAAACAIIAGTIgggCEMAAAAAXRs4AgAgACkDCCEFCyAFQiRYDQUgACgCAEGQAWoiBioCACEJIAZDAACAP0MAAAAAIARBBHEiChs4AgACQAJAAkACQAJAAkAgB0MAAAAAWyAHQwAAgD9bciILDQAgB0MAAMBAXA0CIAApAwhCGVgNBCAAKAIAIgZB6ABqKgIAIgggAUMAAABBlCAGQeQAaioCAJIiDCAIIAxdGyEIDAELIAApAwhCGVgNAiAAKAIAIgZB6ABqKgIAIgggAUMAAOBBlCAGQeQAaioCAJIiDCAIIAxdGyEICyAGQeQAaiAIOAIAC0EAIQYCQAJAIAdDAAAAQFsNACAHQwAAQEBcDQELIAApAwhCHVgNCiAAKAIAIg1B8ABqKgIAIA1B9ABqKgIAQ1K4Hj+UYEUNAEEBIQYLIAdDAADAQFsgC3IhCyAEQRBxDQIMEgtBo7yWhQZBkwEQCgALQaO8loUGQaYBEAoACyALIAZyQQFHDQ8gACgCACINQRhqKgIAQwAAx0JgRQ0PIA1BGGpBADYCACAAKQMIQhtYDQcgACgCAEHsAGpBgICAiQQ2AgAgACkDCEIcWA0IIAAoAgBB8ABqQQA2AgAgACkDCEIdWA0JIAAoAgBB9ABqQam4vfgDNgIAIAApAwhCHlgNCiAAKAIAQfgAakEANgIAIAApAwhCIlgNCyAAKAIAQYgBakHNmbP4AzYCACAAKAIAQdAAakGz5syEBDYCACAAKAIAQRRqQc2Zs/YDNgIAIAApAwgiBUIJWA0MIAAoAgAiBEHIAGoqAgAhByAEQcAAaioCACEIIARBJGoiBiAGKgIA/AFBEHKzOAIAIAVCDVgNDSAEQTRqIgYqAgBDAAAYQl9FDRAgBkGAgOCQBDYCACAEQTBqIAc4AgAgBEEsakGas+b8AzYCACAEQShqIAg4AgAMEAtBo7yWhQZBARAKAAtBo7yWhQZBGBAKAAtBo7yWhQZBKhAKAAtBo7yWhQZBPBAKAAtBo7yWhQZBzgAQCgALQaO8loUGQf4AEAoAC0GjvJaFBkHQARAKAAtBo7yWhQZB5wEQCgALQaO8loUGQewBEAoAC0GjvJaFBkHxARAKAAtBo7yWhQZB9gEQCgALQaO8loUGQfsBEAoAC0Hc3dr7AUECEAoAC0Hc3dr7AUEREAoAC0GjvJaFBkEPEAoACwJAAkAgBEEIcQ0AIAsgBnIhBgwBCyALIAZyIgZBAUcNACAAKAIAIg1B5ABqKgIAIgdDAADAQWBFDQAgDUHkAGogB0MAAMDBkjgCAAJAAkACQAJAAkACQCAAKQMIQhtYDQAgACgCAEHsAGpBgICAhwQ2AgAgACkDCEIcWA0BIAAoAgBB8ABqQQA2AgAgACkDCEIdWA0CIAAoAgBB9ABqQfuouPUDNgIAIAApAwhCIlgNAyAAKAIAQYgBakGas+b0AzYCAAJAAkAgAiAClCADIAOUkiIHQwAAAABfDQAgB0MAAAA/lEMAAIA/IAdDAACAP14bIgggByAIlZJDAAAAP5QiCCAHIAiVkkMAAAA/lCIIIAcgCJWSQwAAAD+UIgggByAIlZJDAAAAP5QiCCAHIAiVkkMAAAA/lCIIIAcgCJWSQwAAAD+UIgggByAIlZJDAAAAP5QiCCAHIAiVkkMAAAA/lCIIQ5qZGT5eDQELAkAgACkDCCIFQhdaDQBBo7yWhQZB0QIQCgALIAAoAgBB2ABqKgIAIgkhBwJAIAlD2w9JQF5FDQAgCSEHA0AgB0PbD8nAkiIHQ9sPSUBeDQALCyAHQ9sPScBdRQ0FA0AgB0PbD8lAkiIHQ9sPScBdDQAMBgsLIAMgCJUhByACIAiVIQggACkDCCEFDAULQaO8loUGQasCEAoAC0GjvJaFBkGwAhAKAAtBo7yWhQZBtQIQCgALQaO8loUGQboCEAoACyAHQ4P5oj+UIAdDe4HPvpQgB4wgByAHQwAAAABdG5SSIgggCIwgCCAIQwAAAABdG5QgCJMhDAJAIAlD2w/JP5IiB0PbD0lAXkUNAANAIAdD2w/JwJIiB0PbD0lAXg0ACwsgDENmZmY+lCEJAkAgB0PbD0nAXUUNAANAIAdD2w/JQJIiB0PbD0nAXQ0ACwsgCCAJkiEIIAdDg/miP5QgB0N7gc++lCAHjCAHIAdDAAAAAF0blJIiByAHIAeMIAcgB0MAAAAAXRuUIAeTQ2ZmZj6UkiEHCwJAAkACQAJAAkAgBUITWA0AIAAoAgBBzABqIAhDZmYGQZQ4AgAgACkDCEIVWA0BIAAoAgBB1ABqIAdDZmYGQZQ4AgACQAJAIAdDAAAAAFwNAEPbD8k/IQcgCEMAAAAAXg0BQ9sPyb9DAAAAACAIQwAAAABdGyEHDAELIAiMIAggCEMAAAAAXRtDvTeGNZIhCQJAAkAgB0MAAAAAYEUNACAHIAmTIAcgCZKVIQdD2w9JPyEJDAELIAcgCZIgCSAHk5UhB0PkyxZAIQkLIAkgB0PbD0m/lJIiB4wgByAIQwAAAABdGyEHCyAAKQMIQhZYDQIgACgCAEHYAGogBzgCACAAKQMIIgVCCVgNAyAAKAIAIgRByABqKgIAIQcgBEHAAGoqAgAhCCAEQSRqIgYgBioCAPwBQYABcrM4AgAgBUINWA0EIARBNGoiBioCAEMAAAAAX0UNBiAGQQA2AgAgBEEwaiAHOAIAIARBLGpB5syZ+wM2AgAgBEEoaiAIOAIADAYLQaO8loUGQeECEAoAC0GjvJaFBkHoAhAKAAtBo7yWhQZB7wIQCgALQdzd2vsBQQIQCgALQdzd2vsBQREQCgALAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQCAEQQFxRQ0AIAYNAQsgBEECcQ0BDBsLIAApAwhCIFgNAUMAAAAAIQcCQCAAKAIAIgRBgAFqKgIAQwAAAABeRQ0AIARB/ABqKgIAQwAAgD+SIQcLIARB/ABqQwAAAAAgByAHQwAAQEBgGyIMOAIAIAAoAgBBgAFqQeyj4fkDNgIAIAAoAgBB8ABqQQA2AgAgACgCAEH4AGpBADYCACAAKAIAIgQgACkDCCAEQcAAaioCACAEQcgAaioCABAYIQQgACkDCCEFAkACQCAEQQBIDQAgBK1CGH4iDkIqfCIPIAVaDQQgDkIsfCIOIAVaDQUgACgCACIEIA+nQQJ0aioCACAEQcAAaioCAJMiCCAIlCAEIA6nQQJ0aioCACAEQcgAaioCAJMiCSAJlJIiB0MAAAAAXw0BIAdDAAAAP5RDAACAPyAHQwAAgD9eGyIQIAcgEJWSQwAAAD+UIhAgByAQlZJDAAAAP5QiECAHIBCVkkMAAAA/lCIQIAcgEJWSQwAAAD+UIhAgByAQlZJDAAAAP5QiECAHIBCVkkMAAAA/lCIQIAcgEJWSQwAAAD+UIhAgByAQlZJDAAAAP5QiB0MzM3NAXUUNASAHQ83MTD1eRQ0BAkACQCAJQwAAAABcDQBD2w/JPyEHIAhDAAAAAF4NAUPbD8m/QwAAAAAgCEMAAAAAXRshBwwBCyAIjCAIIAhDAAAAAF0bQ703hjWSIQcCQAJAIAlDAAAAAGBFDQAgCSAHkyAHIAmSlSEHQ9sPST8hCQwBCyAHIAmSIAcgCZOVIQdD5MsWQCEJCyAJIAdD2w9Jv5SSIgeMIAcgCEMAAAAAXRshBwsgBEHYAGogBzgCACAAKQMIIQULIAVCF1QNBSAAKAIAIQQLIARB2ABqKgIAIgkhBwJAIAlD2w9JQF5FDQAgCSEHA0AgB0PbD8nAkiIHQ9sPSUBeDQALCwJAIAdD2w9JwF1FDQADQCAHQ9sPyUCSIgdD2w9JwF0NAAsLIAVCFlgNBSAHQ4P5oj+UIAdDe4HPvpQgB4wgByAHQwAAAABdG5SSIgggCIwgCCAIQwAAAABdG5QgCJMhEAJAIAlD2w/JP5IiB0PbD0lAXkUNAANAIAdD2w/JwJIiB0PbD0lAXg0ACwsgEENmZmY+lCEJAkAgB0PbD0nAXUUNAANAIAdD2w/JQJIiB0PbD0nAXQ0ACwsgCCAJkiEIIAdDg/miP5QgB0N7gc++lCAHjCAHIAdDAAAAAF0blJIiByAHIAeMIAcgB0MAAAAAXRuUIAeTQ2ZmZj6UkiEHAkAgDEMAAAA/XUUNACAFQhtYDQcgBEHsAGpBgICAgAQ2AgAgACkDCEIdWA0IIAAoAgBB9ABqQY+F1/MDNgIAIAAoAgBBzABqIAhDzcwMQJQ4AgAgB0PNzAxAlCEHQRUhBAwXCyAMQwAAwD9dDRQgBUIcWg0VQaO8loUGQbkEEAoACyAGQQFzIAAoAgBB5ABqIgQqAgAiB0MAAIBBYEEBc3INGSAEIAdDAACAwZI4AgAgACkDCEIbWA0HIAAoAgBB7ABqQYCAgIUENgIAIAApAwhCHFgNCCAAKAIAQfAAakEANgIAIAApAwhCHVgNCSAAKAIAQfQAakG9lNz2AzYCACAAKQMIQh5YDQogACgCAEH4AGpBADYCACAAKQMIQh9YDQsgACgCAEH8AGpBADYCACAAKAIAIgQgACkDCCAEQcAAaioCACAEQcgAaioCABAYIQQgACkDCCEFAkACQCAEQQBIDQAgBK1CGH4iDkIqfCIPIAVaDQ4gDkIsfCIOIAVaDQ8gACgCACIEIA+nQQJ0aioCACAEQcAAaioCAJMiByAHlCAEIA6nQQJ0aioCACAEQcgAaioCAJMiCCAIlJIQEiIJQwAAgEBdRQ0BIAlDzcxMPV5FDQEgBEHYAGogByAIEBE4AgAgACkDCCEFCyAFQhdUDQ8gACgCACEECwJAIARB2ABqKgIAIgdD2w9JQF5FDQADQCAHQ9sPycCSIgdD2w9JQF4NAAsLAkAgB0PbD0nAXUUNAANAIAdD2w/JQJIiB0PbD0nAXQ0ACwsgBUITWA0PIARBzABqIAdDg/miP5QgB0N7gc++lCAHjCAHIAdDAAAAAF0blJIiByAHIAeMIAcgB0MAAAAAXRuUIAeTQ2ZmZj6UkkMzM3NAlDgCACAAKQMIQhZYDRACQCAAKAIAIgRB2ABqKgIAQ9sPyT+SIgdD2w9JQF5FDQADQCAHQ9sPycCSIgdD2w9JQF4NAAsLAkAgB0PbD0nAXUUNAANAIAdD2w/JQJIiB0PbD0nAXQ0ACwsgBEHUAGogB0OD+aI/lCAHQ3uBz76UIAeMIAcgB0MAAAAAXRuUkiIHIAcgB4wgByAHQwAAAABdG5QgB5NDZmZmPpSSQzMzc0CUOAIAIAApAwgiBUIJWA0RIAAoAgAiBEHIAGoqAgAhByAEQcAAaioCACEIIARBJGoiBiAGKgIA/AFBgAFyszgCACAFQg1YDRIgBEE0aiIGKgIAQwAAAABfRQ0aIAZBADYCACAEQTBqIAc4AgAgBEEsakGAgID8AzYCACAEQShqIAg4AgAMGgtBo7yWhQZBigMQCgALQaO8loUGQccDEAoAC0GjvJaFBkHRAxAKAAtBo7yWhQZB9QMQCgALQaO8loUGQfoDEAoAC0GjvJaFBkGDBBAKAAtBo7yWhQZBiAQQCgALQaO8loUGQfcEEAoAC0GjvJaFBkH8BBAKAAtBo7yWhQZBgQUQCgALQaO8loUGQYYFEAoAC0GjvJaFBkGLBRAKAAtBo7yWhQZBpwUQCgALQaO8loUGQbEFEAoAC0GjvJaFBkHZBRAKAAtBo7yWhQZB0wUQCgALQaO8loUGQeMFEAoAC0Hc3dr7AUECEAoAC0Hc3dr7AUEREAoACwJAAkAgBUIbWA0AIARB7ABqQYCAgIIENgIAIAApAwhCHVgNASAAKAIAQfQAakGpuL30AzYCACAAKAIAQcwAaiAIQ5qZOUCUOAIAIAdDmpk5QJQhB0EVIQQMAwtBo7yWhQZBoAQQCgALQaO8loUGQaUEEAoACyAEQewAakGAgICEBDYCACAAKQMIQh1YDQEgACgCAEH0AGpBzZmz9gM2AgAgACgCAEHMAGogCEOamVlAlDgCACAAKAIAQdQAaiAHQ5qZWUCUOAIAQ2ZmJkAhB0EUIQQLIAAoAgAgBEECdGogBzgCACAAKQMIIgVCEFgNASAFQhJYDQIgACgCACIEQSRqIgYgBioCAPwBQYABcrM4AgAgBEE0aiIGKgIAQwAAAABfRQ0EIARByABqKgIAIQcgBEHAAGoqAgAhCCAGQQA2AgAgBEEwaiAHOAIAIARBLGpBmrPm/AM2AgAgBEEoaiAIOAIADAQLQaO8loUGQb4EEAoAC0GjvJaFBkHZBBAKAAtBo7yWhQZB3QQQCgALIApBAEcgC3FFDQAgACkDCCEFAkAgCUMAAAA/Xg0AIAVCIVgNAiAAKAIAQYQBakGuj4XzAzYCACAAKQMIIQULIAVCG1gNAiAAKAIAQewAakGAgICGBDYCACAAKQMIQhxYDQMgACgCAEHwAGoiBCAEKgIAIAGSOAIAIAAoAgBBzABqIgQgBCoCAEPNzEw/lDgCACAAKAIAQdQAaiIEIAQqAgBDzcxMP5Q4AgALIAApAwgiBUIbWA0DAkACQAJAIAAoAgAiBEHsAGoqAgAiB0MAAAAAWw0AIAdDAACAP1sNACAHQwAAwEBcDQEgCg0QIARB7ABqQQA2AgAgACkDCEIcWA0CQwAAAAAhAkEcIQQMDwsCQAJAIAIgApQgAyADlJIiB0MAAAAAXw0AIAdDAAAAP5RDAACAPyAHQwAAgD9eGyIIIAcgCJWSQwAAAD+UIgggByAIlZJDAAAAP5QiCCAHIAiVkkMAAAA/lCIIIAcgCJWSQwAAAD+UIgggByAIlZJDAAAAP5QiCCAHIAiVkkMAAAA/lCIIIAcgCJWSQwAAAD+UIgggByAIlZJDAAAAP5QiB0PNzMw9Xg0BCyAEQcwAaiIEIAQqAgBD7FE4P5Q4AgAgACkDCEIVWA0HIAAoAgBB1ABqIgQgBCoCAEPsUTg/lDgCACAAKQMIQhtYDQggACgCAEHsAGpBADYCACAAKQMIQiZYDQkgACgCAEGYAWoiBCABQ83MTECUIAQqAgCSOAIAAkAgACkDCEInWA0AQwAAAAAhAkEnIQQMEAtBo7yWhQZBpQcQCgALIARBzABqIAIgB5UiCEMAAIA/IAcgB0MAAIA/XhsiAkPNzJRAlCIJlDgCACAAKQMIQhVYDQkgACgCAEHUAGogAyAHlSIHIAmUOAIAAkACQCAHQwAAAABcDQBD2w/JPyEHIAhDAAAAAF4NAUPbD8m/QwAAAAAgCEMAAAAAXRshBwwBCyAIjCAIIAhDAAAAAF0bQ703hjWSIQMCQAJAIAdDAAAAAGBFDQAgByADkyAHIAOSlSEHQ9sPST8hAwwBCyAHIAOSIAMgB5OVIQdD5MsWQCEDCyADIAdD2w9Jv5SSIgeMIAcgCEMAAAAAXRshBwsgACkDCEIWWA0KAkAgByAAKAIAIgRB2ABqKgIAIgiTIgdD2w9JQF5FDQADQCAHQ9sPycCSIgdD2w9JQF4NAAsLIAFDAABgQZQhAwJAIAdD2w9JwF1FDQADQCAHQ9sPyUCSIgdD2w9JwF0NAAsLAkAgCEMAAIA/QwAAAAAgAyADQwAAAABdGyIDIANDAACAP14bIAeUkiIHQ9sPSUBeRQ0AA0AgB0PbD8nAkiIHQ9sPSUBeDQALCwJAIAdD2w9JwF1FDQADQCAHQ9sPyUCSIgdD2w9JwF0NAAsLIARB2ABqIAc4AgAgACkDCEIbWA0LIAAoAgBB7ABqQYCAgPwDNgIAIAApAwhCJlgNDCAAKAIAQZgBaiIEIAFDAAAYQZQgApQgBCoCAJI4AgBBJyEEIAApAwhCJ1YNDkGjvJaFBkH9BhAKAAsgBUIcUg0MQaO8loUGQcMHEAoAC0GjvJaFBkG3BxAKAAtBo7yWhQZB+gUQCgALQaO8loUGQYAGEAoAC0GjvJaFBkGKBhAKAAtBo7yWhQZBogYQCgALQaO8loUGQZEHEAoAC0GjvJaFBkGVBxAKAAtBo7yWhQZBnwcQCgALQaO8loUGQdMGEAoAC0GjvJaFBkHkBhAKAAtBo7yWhQZB6wYQCgALQaO8loUGQfUGEAoACyAEQfAAaiIEIAQqAgAgAZI4AgAgACkDCCIFQh1YDQIgBUIeUQ0DAkAgACgCACIEQfgAaioCAEMAAAA/XUUNACAEQfAAaioCAEMK1yM8IARB9ABqKgIAIgIgAkMK1yM8XRuVIQICQAJAAkACQAJAIAdDAAAAQFwNACACQzMzsz5gDQELAkAgB0MAAEBAXA0AIAJDXI/CPmANAgsCQCAHQwAAgEBcDQAgAkPNzMw+YA0DCwJAIAdDAACgQFwNACACQz0K1z5gDQQLIAdDAAAgQVwNBCACQwrXoz5gRQ0EIARB+ABqQYCAgPwDNgIAIABDzcxMQEMAAIC/QwAAMEJDmpkJQUEQQwAAAABBARAXGgwECyAEQfgAakGAgID8AzYCACAAQwrX4z9DAACAPkMAAFBBQzMzM0BBAUMAABBBQQAQFxoMAwsgBEH4AGpBgICA/AM2AgAgAEOPwvU/Q83MTD5DAACQQUMzM4NAQQFDAABAQUEAEBcaDAILIARB+ABqQYCAgPwDNgIAIABDMzMDQEPNzMw9QwAA0EFDZmbGQEECQwAAgEFBABAXGgwBCyAEQfgAakGAgID8AzYCACAAQ4XrEUBDmpkZvkMAAOBBQwAA4EBBAkMAAIBBQQAQFxoLIAApAwhCE1gNBCAAKAIAQcwAaiIEQ9ejcD9DPQpXPyAHQwAA4EBbGyIHIAQqAgCUOAIAIAApAwhCFVgNBSAAKAIAQdQAaiIEIAcgBCoCAJQ4AgAgACkDCCIFQhxYDQYgBUIdUQ0HIAAoAgAiBEHwAGoqAgAgBEH0AGoqAgBgRQ0BIARB7ABqQQA2AgAgACgCAEHwAGpBADYCACAAKQMIQh5YDQhDAAAAACECQR4hBAsgACgCACAEQQJ0aiACOAIAIAApAwhCEFgNCAsgACgCACIEQcAAaiIGQ5qZ2UBDmpnZwCAGKgIAIARBzABqKgIAIAGUkiIHIAdDmpnZwF0bIgcgB0OamdlAXhs4AgAgACkDCEIVWA0IIAAoAgAiBEHIAGoiBkMzM5NAQzMzk8AgBioCACAEQdQAaioCACABlJIiByAHQzMzk8BdGyIHIAdDMzOTQF4bOAIAIAApAwhCFFgNCSAAKAIAQdAAaiIEIAQqAgAgAUMAAJDBlJI4AgAgACgCACIEQcQAaiIGIAYqAgAgBEHQAGoqAgAgAZSSOAIAAkAgACgCAEHEAGoiBCoCAEMAAAAAXUUNACAEQQA2AgAgACgCAEHQAGpBADYCAAtBAA8LQaO8loUGQc4HEAoAC0GjvJaFBkHUBxAKAAtBo7yWhQZB2ggQCgALQaO8loUGQeMIEAoAC0GjvJaFBkHpCBAKAAtBo7yWhQZB7AgQCgALQaO8loUGQfoIEAoAC0GjvJaFBkGACRAKAAtBo7yWhQZBmwkQCgALQaO8loUGQacJEAoACwUAQYgBC4ENCgF+AX8EfQF/Bn0Bfg5/AX0EfwF9AkACQAJAAkACQAJAIAApAwgiCEIQWA0AIAhCElgNASAIQhZYDQIgACgCACIJQdgAaioCACIKIQsCQCAKQ9sPSUBeRQ0AIAohCwNAIAtD2w/JwJIiC0PbD0lAXg0ACwsCQCALQ9sPScBdRQ0AA0AgC0PbD8lAkiILQ9sPScBdDQALCyALQ4P5oj+UIAtDe4HPvpQgC4wgCyALQwAAAABdG5SSIgwgDIwgDCAMQwAAAABdG5QgDJMhDQJAIApD2w/JP5IiC0PbD0lAXkUNAANAIAtD2w/JwJIiC0PbD0lAXg0ACwsgCUHAAGohACAJQcgAaiEOIA1DZmZmPpQhCgJAIAtD2w9JwF1FDQADQCALQ9sPyUCSIgtD2w9JwF0NAAsLIAAqAgAhDyAOKgIAIRAgDCAKkiERIAtDg/miP5QgC0N7gc++lCALjCALIAtDAAAAAF0blJIiCyALIAuMIAsgC0MAAAAAXRuUIAuTQ2ZmZj6UkiESQz0K1z5DuB6FPiAEQwAAkEBeGyETIARDMzMzQJIhFEI5IRUgCUEMaiEWIAlBCGohFyAJQRhqIRggCUEEaiEZIAlBJGohGiAJQTRqIRsgCUE8aiEcIAlBEGohHSAJQRRqIR4gCUEwaiEfIAlBLGohICAJQShqISEgB0EBcSEiIAkhAEEAISMDQCAVQm98IAhaDQQCQCAAQaABaioCAEMAAAA/XkUNACAVQnp8IAhaDQYgAEHMAWoiByoCACIkQwAAAEFbDQBDAAAAACEMAkAgAEGoAWoiDioCACAPkyIKIAqUIABBsAFqIiUqAgAgEJMiDSANlJIiC0MAAAAAXw0AIAtDAAAAP5RDAACAPyALQwAAgD9eGyIMIAsgDJWSQwAAAD+UIgwgCyAMlZJDAAAAP5QiDCALIAyVkkMAAAA/lCIMIAsgDJWSQwAAAD+UIgwgCyAMlZJDAAAAP5QiDCALIAyVkkMAAAA/lCIMIAsgDJWSQwAAAD+UIgwgCyAMlZJDAAAAP5QhDAsgDCABX0UNAAJAIAxDMzOzPl0NACAiDQAgESAKlCASIA2UkiAMlSACYEUNAQsgAEHEAWoiI0MAAAAAICMqAgBDmpm5P0MAAIA/ICRDAADgQFsbIAOUIguTIiQgJEMAAAAAXRs4AgAgFSAIWg0HIABB5AFqQa6PhfMDNgIAIABBvAFqIiYgDSAMlSASIAxDzcxMPV4iJxsiDSAElDgCACAAQbQBaiIoIAogDJUgESAnGyIkIASUOAIAAkAgBEMAAKBAXkUNACAAQbgBakHNmbOCBDYCAAsgFkHmzJmBBDYCACAXIBcqAgBDAACAP5IiDDgCACAYQwAAyEIgGCoCACAGkiIKIApDAADIQl4bOAIAIBkgGSoCACALQwAAIEGUIAxDAABAQSAMQwAAQEFdG0OamRk+lEMAAIA/kpSSOAIAICUqAgAhDCAAQawBaioCACEKIA4qAgAhKSAaIBoqAgD8ASAFcrM4AgACQCAbKgIAIAtfRQ0AIBsgCzgCACAfIAw4AgAgICAKQwAAoD+SOAIAICEgKTgCAAsCQCAjKgIAQwAAAABfDQAgAEHYAWpBADYCACAAQdQBaiATOAIAIAdCgICAhgQ3AgBBASEjDAELIABB1AFqQZqz5vwDNgIAIAdCgICAiAQ3AgAgJiAUIA2UOAIAIABBuAFqQbPmzIMENgIAICggFCAklDgCACAcIBwqAgBDAACAP5I4AgAgGSAZKgIAQwAAekOSOAIAIB0gHSoCACIMQ83MzD0gDEPNzMw9Xhs4AgAgHiAeKgIAIgxDZmbmPiAMQ2Zm5j5eGzgCACAlKgIAIQwgDioCACEKIBogGioCAPwBQSByszgCAEEBISMgGyoCACALX0UNACAbIAs4AgAgHyAMOAIAICBBzZmz/AM2AgAgISAKOAIACyAAQeAAaiEAIBVCGHwiFUKZAVINAAsCQCAjQQFxRQ0AIAlBEGoiACAAKgIAIgtDmpmZPUMxCCw9IARDAACgQF4iABsiDCALIAxeGzgCACAJQRRqIgcgByoCACILQ3sUrj5DCtcjPiAAGyIMIAsgDF4bOAIAC0EADwtB6Zr9iQJBARAKAAtB6Zr9iQJBBRAKAAtB6Zr9iQJBCRAKAAtB6Zr9iQJBJhAKAAtB6Zr9iQJBLRAKAAtB6Zr9iQJBlQEQCgAL1gMCAX8CfQJAAkAgAUIoWA0AQX8hBEMAPBxGIQUCQCAAQaABaioCAEMAAAA/XkUNACABQjNYDQIgAEHMAWoqAgBDAAAAQVsNAEMAPBxGIQUgAEGoAWoqAgAgApMiBiAGlCAAQbABaioCACADkyIGIAaUkiIGQwA8HEZdRQ0AQQAhBCAGIQULIAFCwQBUDQACQCAAQYACaioCAEMAAAA/XkUNACABQswAVA0CIABBrAJqKgIAQwAAAEFbDQAgAEGIAmoqAgAgApMiBiAGlCAAQZACaioCACADkyIGIAaUkiIGIAVdRQ0AQQEhBCAGIQULIAFC2QBUDQACQCAAQeACaioCAEMAAAA/XkUNACABQuQAVA0CIABBjANqKgIAQwAAAEFbDQAgAEHoAmoqAgAgApMiBiAGlCAAQfACaioCACADkyIGIAaUkiIGIAVdRQ0AQQIhBCAGIQULIAFC8QBUDQACQCAAQcADaioCAEMAAAA/XkUNACABQvwAVA0CIABB7ANqKgIAQwAAAEFbDQAgAEHIA2oqAgAgApMiAiAClCAAQdADaioCACADkyIDIAOUkiAFXUUNAEEDIQQLIAQPC0HYnsqDBkEWEAoAC0HYnsqDBkEdEAoAC40DBAJ/An4BfwJ9IwBBgAFrIgIkACACQSBqQQAoAuiNQCIDRUEAKQPwjUAiBBAOIAJBACkDoJBAIgU3AxgCQCAFUA0AQYCOwABCADcDoAILAkACQAJAIAFB/////wFLDQAgAa0iBUIChiAArXxCgICAgBBaDQACQCAADQAgAQ0CCyACIAU3AxAgAiAANgIIQQAhBgJAIAFBiAFJDQAgACoCAPwBQQFqIgZFDQMgAEEcakIANwIAIAAgBrM4AgAgAEHkAGogAEHoAGoqAgA4AgAgAEHcAGoiASAAQeAAaioCACIHIAEqAgBDAADwQZIiCCAHIAhdGzgCACACQQhqIAYQGxoLAkBB6I3AACgCAEUNAAJAAkBBACgCiJJADQBB8I3AACAENwMADAELIAQQDAsgAw0AEA0LIAJBIGoQDwJAQYCOwAApA6ACIAIpAxgiBVENAEGAjsAAIAU3A6ACCyACQYABaiQAIAYPC0GA4OLVAkF/EAsAC0GA4OLVAkF/EAsAC0GA4OLVAkEKEAkAC8QOBAF/A34BfQF+IwBBEGsiBiQAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQCABQhh+IgdCKHwiCCAAKQMIIglaDQAgACgCACIAIAinQQJ0akGAgID8AzYCACAHQil8IgggCVoNASAAIAinQQJ0aiACszgCACAHQip8IgggCVoNAiAAIAinQQJ0aiADOAIAIAdCK3wiCCAJWg0DIAAgCKdBAnRqQQA2AgAgB0IsfCIIIAlaDQQgACAIp0ECdGogBDgCACAHQi18IgggCVoNBSAAIAinQQJ0akEANgIAIAdCLnwiCCAJWg0GIAAgCKdBAnRqQQA2AgAgB0IvfCIIIAlaDQcgACAIp0ECdGpBADYCACAHQjB8IQgCQAJAIARDAAAAAFwNAEPbD8k/IQQgA0MAAAAAXQ0BQ9sPyb9DAAAAACADQwAAAABeGyEEDAELIAMgA4wgA0MAAAAAXhtDvTeGNZIhCgJAAkAgBEMAAAAAX0UNACAEjCAKkyAKIASTlSEEQ9sPST8hCgwBCyAKIASTIAogBJKVIQRD5MsWQCEKCyAKIARD2w9Jv5SSIgSMIAQgA0MAAAAAXhshBAsgCCAJWg0IIAAgCKdBAnRqIAQ4AgAgB0IzfCIIIAlaDQkgACAIp0ECdGpBgICA/AM2AgAgB0I0fCIIIAlaDQogACAIp0ECdGpBADYCACAHQjV8IgggCVoNCyAAIAinQQJ0akGas+b4AzYCACAHQjZ8IgggCVoNDCAAIAinQQJ0akEANgIAIAYgAEE4aioCAPwFQgBCjczlAEIAEAcgBikDCFBFDQ0gBikDACIIQt/mu+MDfCILIAhUDQ4gAEE4aiALQv///weDtSIDOAIAIAdCN3wiCCAJWg0PIAAgCKdBAnRqIANDAACAM5RDmpkZP5RDzczMPpI4AgAgB0I4fCIIIAlaDRAgACAIp0ECdGpDAACAP0MAAIC/IAFCAYNQGzgCACAHQjl8IgEgCVoNESAAIAGnQQJ0akEANgIAIAdCOnwiASAJWg0SIAAgAadBAnRqQQA2AgAgB0I8fCIBIAlaDRMgACABp0ECdGogBbM4AgAgACoCAEMAAIC/kkMAACBBlCEDAkACQAJAAkAgAg4DAAECAwsgACAHp0ECdGoiAkHsAWpBgICA/AM2AgAgAkHIAWogA0MAAJZCkiIDOAIAIAJBxAFqIAM4AgAgB0I9fCIBIAlaDRcgACABp0ECdGpBgIDAiQQ2AgAgB0I+fCIBIAlaDRggACABp0ECdGpBmrPm/QM2AgBDZmY2QCEDIAdCP3wiByAJVA0eQeyHuNwCQcsBEAoACyAAIAenQQJ0aiICQewBakHXx8L7AzYCACACQcgBaiADQ83MTD+UQwAAaEKSIgM4AgAgAkHEAWogAzgCACAHQj18IgEgCVoNGCAAIAGnQQJ0akGAgMCIBDYCACAHQj58IgEgCVoNGSAAIAGnQQJ0akHXx8L9AzYCAEMzM2NAIQMgB0I/fCIHIAlUDR1B7Ie43AJBgAIQCgALIAAgB6dBAnRqIgJB7AFqQYXXx/wDNgIAIAJByAFqIANDmpmZP5RDAADwQpIiAzgCACACQcQBaiADOAIAIAdCPXwiASAJWg0ZIAAgAadBAnRqQYCAoIwENgIAIAdCPnwiASAJWg0aIAAgAadBAnRqQbPmzP4DNgIAQwAAEEAhAyAHQj98IgcgCVQNHEHsh7jcAkG1AhAKAAsgACAHp0ECdGoiAkHsAWpBvZTc/AM2AgAgAkHIAWogA0MAAMA/lEMAADlDkiIDOAIAIAJBxAFqIAM4AgAgB0I9fCIBIAlUDRpB7Ie43AJB2AIQCgALQeyHuNwCQQcQCgALQeyHuNwCQQ4QCgALQeyHuNwCQRYQCgALQeyHuNwCQR0QCgALQeyHuNwCQSQQCgALQeyHuNwCQSsQCgALQeyHuNwCQTIQCgALQeyHuNwCQTkQCgALQeyHuNwCQcAAEAoAC0Hsh7jcAkHLABAKAAtB7Ie43AJB0gAQCgALQeyHuNwCQdkAEAoAC0Hsh7jcAkHgABAKAAtBvNuAlQZBCBAJAAtBvNuAlQZBBxAJAAtB7Ie43AJB5wAQCgALQeyHuNwCQfMAEAoAC0Hsh7jcAkGBARAKAAtB7Ie43AJBiAEQCgALQeyHuNwCQY8BEAoAC0Hsh7jcAkG9ARAKAAtB7Ie43AJBxAEQCgALQeyHuNwCQfIBEAoAC0Hsh7jcAkH5ARAKAAtB7Ie43AJBpwIQCgALQeyHuNwCQa4CEAoACyAAIAGnQQJ0akGAgOCMBDYCACAHQj58IgEgCVoNASAAIAGnQQJ0akH20fD+AzYCAENmZkZAIQMgB0I/fCIHIAlUDQBB7Ie43AJB5gIQCgALIAAgB6dBAnRqIAM4AgAgBkEQaiQADwtB7Ie43AJB3wIQCgALxAMCAX4BfwJAIAApAwgiAkIoWA0AIAAoAgAiA0GgAWpBADYCACACQsEAVA0AIANBgAJqQQA2AgAgAkLZAFQNACADQeACakEANgIAIAJC8QBUDQAgA0HAA2pBADYCAAJAAkACQAJAIAFBf2oOAwABAgMLIABCAEEAQ2ZmZkBDzcxMv0EAEBogAEIBQQFDmplZwEPNzMy/QQEQGkEADwsgAEIAQQBDZmaGQENmZmY/QQIQGiAAQgFBAUMAAIDAQ83MTL9BARAaIABCAkEAQwAAAD9DmplZwEEAEBpBAA8LIABCAEECQ83MjEBDAAAAv0EDEBogAEIBQQFDZmaGwEOamZk/QQEQGiAAQgJBAUOamZm/QwAAYMBBAhAaQQAPCwJAIAFBA3ENACAAQgBBA0MzM5NAQwAAAABBBBAaIABCAUEBQ2ZmhsBDZmbmv0EBEBogAEICQQBDMzNzwEMzM/M/QQIQGkEADwsgAEIAQQJDmpmZQEOamZm/QQMQGiAAQgFBAUMAAJDAQwAAwL9BARAaIABCAkEAQzMzc0BDzcwMQEEAEBogAEIDQQFDZmZmwEOamRlAQQIQGkEADwtBqsv3GUEJEAoAC7gDAwJ/An4BfyMAQYABayIDJAAgA0EgakEAKALojUAiBEVBACkD8I1AIgUQDiADQQApA6CQQCIGNwMYAkAgBlANAEGAjsAAQgA3A6ACCwJAAkAgAUH/////AUsNACABrSIGQgKGIACtfEKAgICAEFoNAAJAIAANACABDQILIAMgBjcDECADIAA2AghBACEHAkAgAUGIAUkNACAAQQRqQQBBnAT8CwAgAEHoAGpBgICglgQ2AgAgAEHgAGpCgICgloSAgOTCADcCACAAQdgAakLQn6SChICA5MIANwIAIABByABqQbPmzP0DNgIAIABBOGogAkH///8HcbM4AgAgAEGAgID8AzYCACADQQhqQgBBAENmZmZAQ83MTL9BABAaQQEhByADQQhqQgFBAUOamVnAQ83MzL9BARAaCwJAQeiNwAAoAgBFDQACQAJAQQAoAoiSQA0AQfCNwAAgBTcDAAwBCyAFEAwLIAQNABANCyADQSBqEA8CQEGAjsAAKQOgAiADKQMYIgZRDQBBgI7AACAGNwOgAgsgA0GAAWokACAHDwtB8OyDkgRBfxALAAtB8OyDkgRBfxALAAu8CQQCfwJ+AX8BfSMAQYABayIGJAAgBkEgakEAKALojUAiB0VBACkD8I1AIggQDiAGQQApA6CQQCIJNwMYAkAgCVANAEGAjsAAQgA3A6ACCwJAAkACQAJAAkACQAJAIAFB/////wFLDQAgAa0iCUIChiAArXxCgICAgBBaDQACQCAADQAgAQ0CCyAGIAk3AxAgBiAANgIIQQAhCgJAIAFBiAFJDQAgAEE0akEANgIAIABBJGpBADYCAEPNzEw9Q28SgzogAiACQ28SgzpdGyICIAJDzcxMPV4bIQICQCAAQRRqIgEqAgAiC0MAAAAAXkUNACABQwAAAAAgCyACQ5qZGcCUkiILIAtDAAAAAF0bOAIACwJAIABBDGoiASoCACILQwAAAABeRQ0AIAFDAAAAACALIAKTIgsgC0MAAAAAXRsiCzgCACALQwAAAABfRQ0AIABBCGpBADYCAAsCQAJAIABBEGoiASoCACILQwAAAABeRQ0AIAFDAAAAACALIAKTIgIgAkMAAAAAXRs4AgAMAQsCQCAAQRxqKgIAIgtDAADAP15FDQAgAEEgaiIAIAAqAgAgApM4AgAgBkEIaiACIAMgBCAFQQxxEBUaIAYpAxAiCUIIWA0FQQEhCiAJQogBVA0CIAYoAggiAEEgaioCAEMAAAAAX0UNAkEBIQogACoCAPwBQQFqIgFFDQYgAEEcakIANwIAIAAgAbM4AgAgAEHkAGogAEHoAGoqAgA4AgAgAEHcAGoiBSAAQeAAaioCACICIAUqAgBDAADwQZIiBCACIARdGzgCACAGQQhqIAEQGxoMAgsCQCALQwAAAD9eRQ0AIAZBCGogAkMAAAAAQwAAAABBABAVGgwBCyAGQQhqIAIgAyAEIAUQFRogBkEIaiACEBQaIAYpAxAiCUIoWA0GQQAhAQJAIAYoAggiAEGgAWoqAgBDAAAAP15FDQAgCUIzWA0IIABBzAFqKgIAQwAAAEFbDQBBASEBCyAJQsEAVA0GAkAgAEGAAmoqAgBDAAAAP15FDQAgCULMAFQNCCAAQawCaioCAEMAAABBWw0AIAFBAWohAQsgCULZAFQNBgJAIABB4AJqKgIAQwAAAD9eRQ0AIAlC5ABUDQggAEGMA2oqAgBDAAAAQVsNAEEBIQELIAlC8QBUDQYCQAJAIABBwANqKgIAQwAAAD9eRQ0AIAlC/ABUDQlBASEKIABB7ANqKgIAQwAAAEFcDQMgAUUNAQwDC0EBIQogAQ0CCyAAQRxqQYCAgIAENgIAIAYpAxBCCFgNCCAGKAIIQSBqQbPmzP8DNgIAIAYoAggiAEEEaiIBIAEqAgAgACoCAEMAAPpDlJI4AgALQQEhCgsCQEHojcAAKAIARQ0AAkACQEEAKAKIkkANAEHwjcAAIAg3AwAMAQsgCBAMCyAHDQAQDQsgBkEgahAPAkBBgI7AACkDoAIgBikDGCIJUQ0AQYCOwAAgCTcDoAILIAZBgAFqJAAgCg8LQfSNyZcDQX8QCwALQfSNyZcDQX8QCwALQfSNyZcDQfsAEAoAC0GA4OLVAkEKEAkAC0H0jcmXA0G0ARAKAAtB9I3JlwNBuwEQCgALQfSNyZcDQdkBEAoACwsdAQBBgIDAAAsUPHN0ZC5ydD4AAAAA9P///wAAAAA=";
+  const BLOOD_SRC_SNIPPET = "namespace hood_engine\n\n// =============================================================================\n// HOOD BRAWLER 3D - Core Combat, Physics & AI Engine written in Blood (WASM)\n// Zero-GC, ownership-checked deterministic 60Hz simulation shared via [f32]\n// =============================================================================\n\n// Shared flat f32 state buffer layout (136 floats = 544 bytes):\n// [0..15]   Header:\n//   0: wave         1: score        2: combo        3: combo_timer\n//   4: hitstop      5: shake        6: hype(0..100) 7: game_mode (0=play,1=ko,2=wave_clear)\n//   8: wave_timer   9: event_flags 10: event_x     11: event_y\n//  12: event_z     13: event_dmg   14: rng_f       15: total_kos\n//\n// [16..39]  Player (24 floats):\n//   +0: x          +1: y           +2: z           +3: vx\n//   +4: vy         +5: vz          +6: yaw         +7: hp\n//   +8: max_hp     +9: stamina    +10: max_stam   +11: state\n//  +12: state_t   +13: state_dur  +14: hit_done   +15: combo_step\n//  +16: combo_win +17: parry_win  +18: invuln_t   +19: flash_t\n//  +20: block_was +21: attack_id  +22: anim_phase +23: speed_norm\n//\n// [40..135] 4 Enemies x 24 floats (base = 40 + idx * 24):\n//   +0: active     +1: archetype   +2: x           +3: y\n//   +4: z          +5: vx          +6: vy          +7: vz\n//   +8: yaw        +9: hp         +10: max_hp     +11: state\n//  +12: state_t   +13: state_dur  +14: hit_done   +15: ai_cd\n//  +16: circle_d  +17: flash_t    +18: atk_kind   +19: scale\n//  +20: style_id  +21: dmg        +22: range      +23: move_spd\n\n// Player states\npriv const P_IDLE: f32    = 0.0\npriv const P_MOVE: f32    = 1.0\npriv const P_JAB: f32     = 2.0\n// ... 500+ lines of Blood physics, combos, parries & AI ...\n\n    // Check if all enemies in wave are KO'd\n    let alive: u32 = 0\n    let i: u64 = 0\n    while i < 4 {\n        let b: u64 = 40 + i * 24\n        if s[b + 0] > 0.5 && s[b + 11] != E_KO {\n            alive += 1\n        }\n        i += 1\n    }\n    if alive == 0 {\n        s[7] = 2.0 // Wave Clear banner\n        s[8] = 1.9\n        s[1] = s[1] + 500.0 * s[0]\n    }\n    1\n}\n\n// =============================================================================\n// BUILT-IN BLOOD UNIT TESTS (verified with `blood test`!)\n// =============================================================================\n\ntest \"init spawns wave 1 with full player hp and 2 enemies\" {\n    let s: Vec<f32> = Vec.filled(136, 0.0)\n    assert game_init(mut s, 42) == 1\n    assert s[0] == 1.0\n    assert s[23] == 100.0\n    assert s[40] == 1.0\n    assert s[64] == 1.0\n    assert s[88] == 0.0\n}\n\ntest \"player punch combo damages nearby enemy and builds hype\" {\n    let s: Vec<f32> = Vec.filled(136, 0.0)\n    let _ = game_init(mut s, 7)\n    // Place enemy 0 right in front of player\n    s[42] = 0.0\n    s[44] = 0.2\n    let start_hp = s[49]\n    let _ = game_step(mut s, 0.016, 0.0, 0.0, 1) // start jab\n    let i: u32 = 0\n    while i < 12 {\n        let _ = game_step(mut s, 0.016, 0.0, 0.0, 0)\n        i += 1\n    }\n    assert s[49] < start_hp\n    assert s[2] >= 1.0\n    assert s[6] > 0.0\n}\n\ntest \"perfect parry stuns attacking enemy and grants hype\" {\n    let s: Vec<f32> = Vec.filled(136, 0.0)\n    let _ = game_init(mut s, 99)\n    // Put enemy 0 in attack state right next to player\n    s[42] = 0.0\n    s[44] = 0.6\n    s[51] = E_ATTACK\n    s[52] = 0.08\n    s[53] = 0.28\n    s[54] = 0.0\n    // Player presses block right on time!\n    let _ = game_step(mut s, 0.02, 0.0, 0.0, 4)\n    assert s[51] == E_STUNNED\n    assert s[6] >= 25.0\n}";
+
+  // =========================================================================
+  // 1. WEB AUDIO SYNTHESIZED STREET FIGHTER SFX
+  // =========================================================================
+  let sfxOn = true, actx = null;
+  function ensureAudio() {
+    if (!sfxOn) return null;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!actx) actx = new AC();
+      if (actx.state === "suspended") actx.resume().catch(() => {});
+      return actx;
+    } catch (_) {
+      return null;
+    }
+  }
+  function playNoise(dur, freq, q, vol) {
+    const c = ensureAudio(); if (!c) return;
+    const len = Math.floor(c.sampleRate * dur);
+    const buf = c.createBuffer(1, len, c.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = c.createBufferSource(); src.buffer = buf;
+    const flt = c.createBiquadFilter(); flt.type = "bandpass"; flt.frequency.value = freq; flt.Q.value = q;
+    const g = c.createGain();
+    g.gain.setValueAtTime(vol, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
+    src.connect(flt); flt.connect(g); g.connect(c.destination);
+    src.start();
+  }
+  function playTone(f0, f1, dur, type, vol) {
+    const c = ensureAudio(); if (!c) return;
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, c.currentTime);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), c.currentTime + dur);
+    g.gain.setValueAtTime(vol, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
+    o.connect(g); g.connect(c.destination);
+    o.start(); o.stop(c.currentTime + dur);
+  }
+  const SFX = {
+    whoosh:  () => playNoise(0.08, 620, 1.4, 0.12),
+    punch:   () => { playTone(170, 48, 0.10, "triangle", 0.28); playNoise(0.07, 1100, 1.0, 0.18); },
+    heavy:   () => { playTone(135, 32, 0.18, "sawtooth", 0.28); playNoise(0.13, 800, 0.8, 0.25); },
+    parry:   () => { playTone(880, 1760, 0.16, "sine", 0.22); playTone(1320, 2200, 0.22, "triangle", 0.15); },
+    block:   () => { playTone(260, 120, 0.08, "square", 0.12); },
+    hurt:    () => { playTone(140, 55, 0.16, "sawtooth", 0.22); playNoise(0.10, 450, 1.0, 0.18); },
+    ko:      () => { playTone(110, 28, 0.42, "sawtooth", 0.30); playTone(440, 220, 0.25, "triangle", 0.16); },
+    special: () => { playTone(180, 520, 0.22, "sawtooth", 0.24); playTone(95, 28, 0.45, "triangle", 0.32); playNoise(0.24, 900, 0.7, 0.24); }
+  };
+
+  // =========================================================================
+  // 2. BLOOD WEBASSEMBLY ENGINE LOADER
+  // =========================================================================
+  let wasm = null, statePtr = 0, stateLen = 136;
+  let lastTickUs = 0;
+
+  async function initBloodWasm() {
+    const bin = atob(BLOOD_WASM_B64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    document.getElementById("wasm-size").textContent = (bytes.length / 1024).toFixed(1) + " KB";
+    document.getElementById("blood-src-preview").textContent = BLOOD_SRC_SNIPPET;
+
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    wasm = instance.exports;
+    if (wasm.__wasm_call_ctors) wasm.__wasm_call_ctors();
+    stateLen = wasm.state_len() >>> 0;
+    statePtr = wasm.blood_alloc(stateLen * 4, 16) >>> 0;
+    wasm.game_init(statePtr, stateLen, (Date.now() & 0xFFFFFF) >>> 0);
+  }
+  function getStateView() {
+    return new Float32Array(wasm.memory.buffer, statePtr, stateLen);
+  }
+
+  // =========================================================================
+  // 3. ZERO-CDN WEBGL 3D ENGINE (3-POINT DUSK LIGHTING + RIM + PROCEDURAL TEX)
+  // =========================================================================
+  const canvas = document.getElementById("gl-canvas");
+  const gl = canvas.getContext("webgl", { antialias: true, alpha: false, powerPreference: "high-performance" });
+
+  const VS_SRC = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    uniform mat4 uProj;
+    uniform mat4 uView;
+    uniform mat4 uModel;
+    varying vec3 vWorldPos;
+    varying vec3 vNorm;
+    void main() {
+      vec4 wp = uModel * vec4(aPos, 1.0);
+      vWorldPos = wp.xyz;
+      vNorm = normalize((uModel * vec4(aNorm, 0.0)).xyz);
+      gl_Position = uProj * uView * wp;
+    }
+  `;
+
+  const FS_SRC = `
+    precision mediump float;
+    varying vec3 vWorldPos;
+    varying vec3 vNorm;
+    uniform vec3 uColor;
+    uniform vec3 uCamPos;
+    uniform float uRough;
+    uniform float uEmissive;
+    uniform float uTexMode;
+    uniform float uFlash;
+
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+
+    void main() {
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(uCamPos - vWorldPos);
+      vec3 baseCol = uColor;
+      float rough = uRough;
+
+      // Procedural urban materials!
+      if (uTexMode > 0.5 && uTexMode < 1.5) {
+        // Mode 1: Wet-sheen hood asphalt + street lines
+        float grain = hash21(floor(vWorldPos.xz * 18.0)) * 0.08;
+        baseCol *= (0.94 + grain);
+        // Yellow double center line
+        float az = abs(vWorldPos.z + 0.15);
+        if (az > 0.04 && az < 0.11 && abs(vWorldPos.x) < 9.0) {
+          baseCol = vec3(0.86, 0.68, 0.18);
+          rough = 0.7;
+        }
+        // Crosswalk stripes on left & right edges
+        if (abs(abs(vWorldPos.x) - 6.6) < 0.55 && mod(vWorldPos.z + 10.0, 0.9) < 0.45 && abs(vWorldPos.z) < 4.3) {
+          baseCol = mix(baseCol, vec3(0.82, 0.80, 0.76), 0.75);
+        }
+        // Subtle rain puddle sheen
+        float pud = sin(vWorldPos.x * 0.9) * cos(vWorldPos.z * 1.1);
+        if (pud > 0.55) { rough = 0.16; baseCol *= 0.82; }
+      } else if (uTexMode > 1.5 && uTexMode < 2.5) {
+        // Mode 2: Brownstone brick wall
+        vec2 uv = vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y) * vec2(2.6, 5.2);
+        float row = floor(uv.y);
+        uv.x += mod(row, 2.0) * 0.5;
+        vec2 f = fract(uv);
+        float mortar = step(0.08, f.x) * step(0.11, f.y);
+        float tone = 0.88 + 0.22 * hash21(floor(uv));
+        baseCol = mix(baseCol * 0.48, baseCol * tone, mortar);
+      } else if (uTexMode > 2.5 && uTexMode < 3.5) {
+        // Mode 3: Concrete sidewalk / court slabs
+        vec2 g = fract(vWorldPos.xz * 0.65);
+        float seam = step(0.025, g.x) * step(0.025, g.y);
+        baseCol *= mix(0.75, 1.0, seam);
+      }
+
+      if (uEmissive > 0.5) {
+        gl_FragColor = vec4(baseCol * uEmissive, 1.0);
+        return;
+      }
+
+      // 1. Warm Golden-Hour Sunset Key Light
+      vec3 L1 = normalize(vec3(0.55, 0.82, 0.48));
+      float diff1 = max(dot(N, L1), 0.0);
+      vec3 H1 = normalize(L1 + V);
+      float spec1 = pow(max(dot(N, H1), 0.0), mix(56.0, 8.0, rough)) * mix(0.75, 0.08, rough);
+
+      // 2. Cool Dusk Sky Hemisphere Fill
+      float hemi = N.y * 0.5 + 0.5;
+      vec3 amb = mix(vec3(0.14, 0.12, 0.18), vec3(0.32, 0.36, 0.52), hemi);
+
+      // 3. Two Warm Sodium Streetlamp Point Lights
+      vec3 lp1 = vec3(-4.6, 4.4, -4.6);
+      vec3 lp2 = vec3( 4.6, 4.4, -4.6);
+      vec3 d1 = lp1 - vWorldPos; float att1 = 1.0 / (1.0 + 0.065 * dot(d1, d1));
+      vec3 d2 = lp2 - vWorldPos; float att2 = 1.0 / (1.0 + 0.065 * dot(d2, d2));
+      float pDiff = max(dot(N, normalize(d1)), 0.0) * att1 + max(dot(N, normalize(d2)), 0.0) * att2;
+      vec3 lampCol = vec3(1.0, 0.68, 0.30) * pDiff * 1.15;
+
+      // 4. Crisp Fresnel Rim Light (makes 3D character models pop!)
+      float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.42;
+      vec3 rimCol = vec3(1.0, 0.72, 0.42) * rim;
+
+      vec3 col = baseCol * (amb + vec3(1.05, 0.84, 0.66) * diff1 * 0.92 + lampCol)
+               + vec3(1.0, 0.92, 0.80) * spec1 + rimCol;
+
+      // Hit flash highlight
+      col = mix(col, vec3(1.0, 0.96, 0.85), clamp(uFlash, 0.0, 1.0));
+
+      // Subtle atmospheric dusk fog
+      float dist = length(uCamPos - vWorldPos);
+      float fog = clamp((dist - 15.0) / 26.0, 0.0, 0.82);
+      vec3 fogCol = vec3(0.16, 0.13, 0.22);
+      col = mix(col, fogCol, fog);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VS_SRC));
+  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, FS_SRC));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const LOC = {
+    aPos: gl.getAttribLocation(prog, "aPos"),
+    aNorm: gl.getAttribLocation(prog, "aNorm"),
+    uProj: gl.getUniformLocation(prog, "uProj"),
+    uView: gl.getUniformLocation(prog, "uView"),
+    uModel: gl.getUniformLocation(prog, "uModel"),
+    uColor: gl.getUniformLocation(prog, "uColor"),
+    uCamPos: gl.getUniformLocation(prog, "uCamPos"),
+    uRough: gl.getUniformLocation(prog, "uRough"),
+    uEmissive: gl.getUniformLocation(prog, "uEmissive"),
+    uTexMode: gl.getUniformLocation(prog, "uTexMode"),
+    uFlash: gl.getUniformLocation(prog, "uFlash"),
+  };
+
+  // --- Minimal Fast 4x4 Matrix Math ---
+  function mat4Identity() { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]); }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+      }
+    }
+    return o;
+  }
+  function mat4Persp(fovRad, aspect, near, far) {
+    const f = 1 / Math.tan(fovRad / 2), nf = 1 / (near - far);
+    return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,(2*far*near)*nf,0]);
+  }
+  function mat4LookAt(ex, ey, ez, tx, ty, tz) {
+    let zx = ex - tx, zy = ey - ty, zz = ez - tz;
+    let zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+    let xx = zz, xy = 0, xz = -zx;
+    let xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx*ex + xy*ey + xz*ez), -(yx*ex + yy*ey + yz*ez), -(zx*ex + zy*ey + zz*ez), 1
+    ]);
+  }
+  function mat4Translate(m, x, y, z) {
+    const o = new Float32Array(m);
+    o[12] = m[0]*x + m[4]*y + m[8]*z + m[12];
+    o[13] = m[1]*x + m[5]*y + m[9]*z + m[13];
+    o[14] = m[2]*x + m[6]*y + m[10]*z + m[14];
+    o[15] = m[3]*x + m[7]*y + m[11]*z + m[15];
+    return o;
+  }
+  function mat4Scale(m, x, y, z) {
+    const o = new Float32Array(m);
+    for (let i=0;i<4;i++){ o[i]*=x; o[4+i]*=y; o[8+i]*=z; }
+    return o;
+  }
+  function mat4RotX(m, a) {
+    const c = Math.cos(a), s = Math.sin(a), o = new Float32Array(m);
+    for (let i=0;i<4;i++){
+      const m4 = m[4+i], m8 = m[8+i];
+      o[4+i] = m4*c + m8*s; o[8+i] = m8*c - m4*s;
+    }
+    return o;
+  }
+  function mat4RotY(m, a) {
+    const c = Math.cos(a), s = Math.sin(a), o = new Float32Array(m);
+    for (let i=0;i<4;i++){
+      const m0 = m[i], m8 = m[8+i];
+      o[i] = m0*c - m8*s; o[8+i] = m0*s + m8*c;
+    }
+    return o;
+  }
+  function mat4RotZ(m, a) {
+    const c = Math.cos(a), s = Math.sin(a), o = new Float32Array(m);
+    for (let i=0;i<4;i++){
+      const m0 = m[i], m4 = m[4+i];
+      o[i] = m0*c + m4*s; o[4+i] = m4*c - m0*s;
+    }
+    return o;
+  }
+
+  // =========================================================================
+  // 4. PROCEDURAL HIGH-DETAIL 3D MESHES (CAPSULES, SPHERES, TORUS, BOXES)
+  // =========================================================================
+  function uploadMesh(pos, norm, idx) {
+    const pb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
+    const nb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norm), gl.STATIC_DRAW);
+    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    return { pb, nb, ib, count: idx.length };
+  }
+
+  function makeBox() {
+    const p=[], n=[], ix=[];
+    const faces = [
+      [[0,0,1],  [-.5,-.5,.5],[.5,-.5,.5],[.5,.5,.5],[-.5,.5,.5]],
+      [[0,0,-1], [.5,-.5,-.5],[-.5,-.5,-.5],[-.5,.5,-.5],[.5,.5,-.5]],
+      [[0,1,0],  [-.5,.5,.5],[.5,.5,.5],[.5,.5,-.5],[-.5,.5,-.5]],
+      [[0,-1,0], [-.5,-.5,-.5],[.5,-.5,-.5],[.5,-.5,.5],[-.5,-.5,.5]],
+      [[1,0,0],  [.5,-.5,.5],[.5,-.5,-.5],[.5,.5,-.5],[.5,.5,.5]],
+      [[-1,0,0], [-.5,-.5,-.5],[-.5,-.5,.5],[-.5,.5,.5],[-.5,.5,-.5]],
+    ];
+    faces.forEach((f, fi) => {
+      const [nm, a, b, c, d] = f;
+      [a,b,c,d].forEach(v => { p.push(...v); n.push(...nm); });
+      const o = fi * 4;
+      ix.push(o, o+1, o+2, o, o+2, o+3);
+    });
+    return uploadMesh(p, n, ix);
+  }
+
+  function makeSphere(lat = 12, lon = 16) {
+    const p=[], n=[], ix=[];
+    for (let y = 0; y <= lat; y++) {
+      const th = (y / lat) * Math.PI, st = Math.sin(th), ct = Math.cos(th);
+      for (let x = 0; x <= lon; x++) {
+        const ph = (x / lon) * Math.PI * 2;
+        const nx = Math.cos(ph) * st, ny = ct, nz = Math.sin(ph) * st;
+        p.push(nx * 0.5, ny * 0.5, nz * 0.5);
+        n.push(nx, ny, nz);
+      }
+    }
+    for (let y = 0; y < lat; y++) {
+      for (let x = 0; x < lon; x++) {
+        const a = y * (lon + 1) + x, b = a + lon + 1;
+        ix.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    }
+    return uploadMesh(p, n, ix);
+  }
+
+  // Smooth rounded capsule (height 1.0 along Y, radius 0.5) for limbs & athletic torsos!
+  function makeCapsule(seg = 14, hemi = 5) {
+    const p=[], n=[], ix=[];
+    const rings = [];
+    for (let i = 0; i <= hemi; i++) {
+      const a = (i / hemi) * (Math.PI * 0.5);
+      rings.push([Math.sin(a) * 0.5, 0.25 + Math.cos(a) * 0.25, Math.sin(a), Math.cos(a)]);
+    }
+    for (let i = 0; i <= hemi; i++) {
+      const a = (i / hemi) * (Math.PI * 0.5);
+      rings.push([Math.cos(a) * 0.5, -0.25 - Math.sin(a) * 0.25, Math.cos(a), -Math.sin(a)]);
+    }
+    for (const [r, y, nr, ny] of rings) {
+      for (let j = 0; j <= seg; j++) {
+        const ph = (j / seg) * Math.PI * 2;
+        const cp = Math.cos(ph), sp = Math.sin(ph);
+        p.push(cp * r, y, sp * r);
+        n.push(cp * nr, ny, sp * nr);
+      }
+    }
+    const stride = seg + 1;
+    for (let i = 0; i < rings.length - 1; i++) {
+      for (let j = 0; j < seg; j++) {
+        const a = i * stride + j, b = a + stride;
+        ix.push(a, a + 1, b, b, a + 1, b + 1);
+      }
+    }
+    return uploadMesh(p, n, ix);
+  }
+
+  function makeCylinder(seg = 14) {
+    const p=[], n=[], ix=[];
+    for (let i = 0; i <= seg; i++) {
+      const ph = (i / seg) * Math.PI * 2, c = Math.cos(ph), s = Math.sin(ph);
+      p.push(c*0.5, 0.5, s*0.5, c*0.5, -0.5, s*0.5);
+      n.push(c, 0, s, c, 0, s);
+    }
+    for (let i = 0; i < seg; i++) {
+      const a = i * 2;
+      ix.push(a, a+2, a+1, a+1, a+2, a+3);
+    }
+    // Top cap
+    const tc = p.length / 3;
+    p.push(0, 0.5, 0); n.push(0, 1, 0);
+    for (let i = 0; i <= seg; i++) {
+      const ph = (i / seg) * Math.PI * 2;
+      p.push(Math.cos(ph)*0.5, 0.5, Math.sin(ph)*0.5); n.push(0, 1, 0);
+    }
+    for (let i = 0; i < seg; i++) ix.push(tc, tc + 1 + i + 1, tc + 1 + i);
+    return uploadMesh(p, n, ix);
+  }
+
+  function makeTorus(R = 0.5, r = 0.09, segU = 18, segV = 10) {
+    const p=[], n=[], ix=[];
+    for (let i = 0; i <= segU; i++) {
+      const u = (i / segU) * Math.PI * 2, cu = Math.cos(u), su = Math.sin(u);
+      for (let j = 0; j <= segV; j++) {
+        const v = (j / segV) * Math.PI * 2, cv = Math.cos(v), sv = Math.sin(v);
+        const rad = R + r * cv;
+        p.push(cu * rad, r * sv, su * rad);
+        n.push(cu * cv, sv, su * cv);
+      }
+    }
+    for (let i = 0; i < segU; i++) {
+      for (let j = 0; j < segV; j++) {
+        const a = i * (segV + 1) + j, b = a + segV + 1;
+        ix.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    }
+    return uploadMesh(p, n, ix);
+  }
+
+  const MESH = {
+    box: makeBox(),
+    sphere: makeSphere(12, 16),
+    capsule: makeCapsule(14, 5),
+    cyl: makeCylinder(14),
+    torus: makeTorus(0.5, 0.11, 20, 10),
+    ring: makeTorus(0.5, 0.045, 24, 8),
+  };
+
+  let curMesh = null;
+  function drawMesh(mesh, modelMat, col, rough = 0.65, emissive = 0.0, texMode = 0.0, flash = 0.0) {
+    if (curMesh !== mesh) {
+      curMesh = mesh;
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.pb);
+      gl.vertexAttribPointer(LOC.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(LOC.aPos);
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nb);
+      gl.vertexAttribPointer(LOC.aNorm, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(LOC.aNorm);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib);
+    }
+    gl.uniformMatrix4fv(LOC.uModel, false, modelMat);
+    gl.uniform3fv(LOC.uColor, col);
+    gl.uniform1f(LOC.uRough, rough);
+    gl.uniform1f(LOC.uEmissive, emissive);
+    gl.uniform1f(LOC.uTexMode, texMode);
+    gl.uniform1f(LOC.uFlash, flash);
+    gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+  }
+
+  // Helper: transform & draw relative to parent matrix
+  function part(parent, mesh, tx, ty, tz, rx, ry, rz, sx, sy, sz, col, rough = 0.65, em = 0.0, tex = 0.0, fl = 0.0) {
+    let m = mat4Translate(parent, tx, ty, tz);
+    if (ry) m = mat4RotY(m, ry);
+    if (rx) m = mat4RotX(m, rx);
+    if (rz) m = mat4RotZ(m, rz);
+    m = mat4Scale(m, sx, sy, sz);
+    drawMesh(mesh, m, col, rough, em, tex, fl);
+  }
+
+  // =========================================================================
+  // 5. SCULPTED ARTICULATED 3D STREET FIGHTER MODELS
+  // =========================================================================
+  const STYLES = {
+    player: {
+      skin: [0.56, 0.36, 0.24], top: [0.78, 0.14, 0.18], top2: [0.62, 0.10, 0.14],
+      pants: [0.14, 0.15, 0.20], shoe: [0.85, 0.18, 0.22], hat: [0.14, 0.14, 0.18],
+      hatKind: "cap", chain: true, shades: false, wrap: [0.95, 0.93, 0.88]
+    },
+    e0: { // Street Brawler - Teal hoodie + beanie
+      skin: [0.72, 0.52, 0.38], top: [0.12, 0.44, 0.52], top2: [0.09, 0.34, 0.40],
+      pants: [0.16, 0.17, 0.20], shoe: [0.76, 0.56, 0.26], hat: [0.12, 0.12, 0.15],
+      hatKind: "beanie", chain: true, shades: false, wrap: [0.22, 0.22, 0.25]
+    },
+    e1: { // Quick Striker - Olive vest + headband
+      skin: [0.42, 0.26, 0.17], top: [0.28, 0.42, 0.22], top2: [0.88, 0.88, 0.86],
+      pants: [0.18, 0.18, 0.22], shoe: [0.20, 0.78, 0.56], hat: [0.86, 0.22, 0.24],
+      hatKind: "band", chain: false, shades: false, wrap: [0.92, 0.86, 0.68]
+    },
+    e2: { // Street Enforcer - Slate bomber + cap
+      skin: [0.66, 0.46, 0.33], top: [0.24, 0.26, 0.34], top2: [0.16, 0.18, 0.24],
+      pants: [0.13, 0.14, 0.17], shoe: [0.90, 0.90, 0.92], hat: [0.68, 0.16, 0.20],
+      hatKind: "cap", chain: true, shades: false, wrap: [0.20, 0.20, 0.24]
+    },
+    e3: { // Heavy Bruiser - Burgundy bomber + beanie
+      skin: [0.50, 0.32, 0.21], top: [0.48, 0.14, 0.22], top2: [0.22, 0.16, 0.20],
+      pants: [0.14, 0.15, 0.18], shoe: [0.68, 0.46, 0.22], hat: [0.20, 0.12, 0.14],
+      hatKind: "beanie", chain: true, shades: false, wrap: [0.85, 0.80, 0.72]
+    },
+    boss: { // Boss: KING ACE - Black & Gold Varsity Jacket + Shades!
+      skin: [0.48, 0.30, 0.19], top: [0.12, 0.12, 0.16], top2: [0.92, 0.74, 0.22],
+      pants: [0.11, 0.11, 0.14], shoe: [0.92, 0.74, 0.22], hat: [0.92, 0.74, 0.22],
+      hatKind: "fade", chain: true, shades: true, wrap: [0.95, 0.78, 0.24]
+    }
+  };
+
+  function drawFighter(opts) {
+    const { x, y, z, yaw, scale, style, state, prog, phase, flash, isPlayer, hpRatio, time } = opts;
+    const S = style;
+
+    // Grounded contact shadow (crisp dark disc on asphalt)
+    const shScale = Math.max(0.45, 1.0 - y * 0.22) * scale;
+    part(mat4Identity(), MESH.cyl, x, 0.015, z, 0, 0, 0, 0.92 * shScale, 0.015, 0.92 * shScale, [0.04, 0.04, 0.06], 1.0);
+
+    // Subtle ground indicator ring (gold/cyan under player, pulsing red under enemy windup!)
+    if (isPlayer) {
+      const rCol = state === 6 ? [0.25, 0.85, 1.0] : state === 10 ? [1.0, 0.85, 0.2] : [0.95, 0.65, 0.22];
+      part(mat4Identity(), MESH.ring, x, 0.03, z, 0, 0, 0, 1.15, 0.6, 1.15, rCol, 0.4, 1.15);
+    } else if (state === 3) {
+      // Enemy WINDUP telegraph ring — pulses bright amber/red so player can Parry/Dodge!
+      const pulse = 1.05 + Math.sin(time * 24) * 0.16;
+      part(mat4Identity(), MESH.ring, x, 0.035, z, 0, 0, 0, 1.25 * pulse * scale, 0.8, 1.25 * pulse * scale, [1.0, 0.22, 0.18], 0.3, 1.45);
+    } else if (state === 7) {
+      // Stunned orbiting gold stars!
+      for (let k = 0; k < 3; k++) {
+        const a = time * 6.5 + k * 2.094;
+        part(mat4Identity(), MESH.sphere, x + Math.cos(a) * 0.34, y + 1.98 * scale, z + Math.sin(a) * 0.34, 0, 0, 0, 0.11, 0.11, 0.11, [1.0, 0.88, 0.22], 0.2, 1.5);
+      }
+    }
+
+    // Compute expressive procedural pose angles!
+    let bodyY = 0, bodyPitch = 0, bodyRoll = 0, torsoYaw = 0;
+    let lArmX = -0.65, lArmZ = 0.22, lForeX = -1.15;
+    let rArmX = -0.75, rArmZ = -0.22, rForeX = -1.25;
+    let lLegX = 0.08, lKneeX = 0.12, rLegX = -0.08, rKneeX = 0.12;
+    let extraYaw = 0;
+
+    if ((isPlayer && state === 9) || (!isPlayer && state === 8)) {
+      // KO knockdown flat on back
+      const t = Math.min(1, prog * 2.2);
+      bodyPitch = -1.48 * t;
+      bodyY = -0.68 * t;
+      lArmX = -0.3; lArmZ = 0.7; rArmX = -0.3; rArmZ = -0.7;
+    } else if ((isPlayer && state === 8) || (!isPlayer && state === 6)) {
+      // Hit stagger recoil
+      const t = Math.sin(Math.min(1, prog) * Math.PI);
+      bodyPitch = -0.38 * t;
+      torsoYaw = 0.28 * t;
+      lArmX = -0.2; lArmZ = 0.65 * t; rArmX = -0.2; rArmZ = -0.65 * t;
+    } else if (!isPlayer && state === 7) {
+      // Parried Stun sway
+      bodyPitch = 0.18;
+      bodyRoll = Math.sin(time * 8) * 0.18;
+      lArmX = 0.2; lArmZ = 0.55; rArmX = 0.2; rArmZ = -0.55;
+      lForeX = -0.4; rForeX = -0.4;
+    } else if (isPlayer && state === 7) {
+      // Dodge roll tuck-spin!
+      bodyY = -0.25 * Math.sin(prog * Math.PI);
+      bodyPitch = prog * Math.PI * 2;
+      lArmX = -1.1; rArmX = -1.1; lLegX = -0.9; rLegX = -0.9;
+    } else if (isPlayer && state === 6) {
+      // High boxing guard / block
+      bodyY = -0.08; bodyPitch = 0.14;
+      lArmX = -1.35; lArmZ = -0.18; lForeX = -1.6;
+      rArmX = -1.35; rArmZ = 0.18;  rForeX = -1.6;
+    } else if (isPlayer && state === 2) {
+      // JAB (snappy left punch)
+      const ext = Math.sin(Math.min(1, prog) * Math.PI);
+      torsoYaw = -0.55 * ext; bodyPitch = 0.12 * ext;
+      lArmX = -1.55 * ext - 0.55 * (1 - ext); lForeX = -0.12 * ext - 1.15 * (1 - ext);
+      rArmX = -0.95; rForeX = -1.4;
+    } else if (isPlayer && state === 3) {
+      // CROSS (power right straight)
+      const ext = Math.sin(Math.min(1, prog) * Math.PI);
+      torsoYaw = 0.72 * ext; bodyPitch = 0.18 * ext;
+      rArmX = -1.60 * ext - 0.65 * (1 - ext); rForeX = -0.08 * ext - 1.25 * (1 - ext);
+      lArmX = -0.95; lForeX = -1.45;
+    } else if (isPlayer && state === 4) {
+      // UPPERCUT (crouch -> rising sky hook)
+      const ext = Math.sin(Math.min(1, prog) * Math.PI);
+      bodyY = -0.14 * (1 - prog) + 0.10 * ext;
+      torsoYaw = 0.65 * ext; bodyPitch = -0.22 * ext;
+      rArmX = -2.25 * ext - 0.2 * (1 - ext); rForeX = -1.15;
+    } else if (isPlayer && state === 5) {
+      // HEAVY SPINNING KICK
+      extraYaw = prog * Math.PI * 2;
+      const ext = Math.sin(Math.min(1, prog) * Math.PI);
+      bodyPitch = -0.22 * ext;
+      rLegX = -1.55 * ext; rKneeX = 0.08;
+      lArmZ = 0.85 * ext; rArmZ = -0.85 * ext;
+    } else if (isPlayer && state === 10) {
+      // HOOD FURY 360 TORNADO SPECIAL
+      extraYaw = prog * Math.PI * 4;
+      bodyPitch = -0.15;
+      rArmX = -2.1; lArmX = -1.5; lArmZ = 0.8; rArmZ = -0.6;
+    } else if (!isPlayer && state === 3) {
+      // Enemy WINDUP pull-back!
+      const w = Math.min(1, prog);
+      torsoYaw = -0.78 * w; bodyPitch = -0.12 * w;
+      rArmX = 0.45 * w; rArmZ = -0.55 * w; rForeX = -1.1;
+      lArmX = -1.1; lForeX = -0.5;
+    } else if (!isPlayer && state === 4) {
+      // Enemy ATTACK punch swing!
+      const ext = Math.sin(Math.min(1, prog) * Math.PI);
+      torsoYaw = 0.85 * ext; bodyPitch = 0.22 * ext;
+      rArmX = -1.62 * ext - 0.4 * (1 - ext); rForeX = -0.15 * ext - 1.0 * (1 - ext);
+    } else if ((isPlayer && state === 1) || (!isPlayer && (state === 1 || state === 2))) {
+      // Athletic run / footwork stride
+      const s = Math.sin(phase);
+      bodyY = Math.abs(Math.cos(phase)) * 0.065;
+      bodyPitch = 0.14;
+      torsoYaw = s * 0.16;
+      lLegX = s * 0.62; lKneeX = Math.max(0.08, -s * 0.65);
+      rLegX = -s * 0.62; rKneeX = Math.max(0.08, s * 0.65);
+      lArmX = -0.75 - s * 0.42; rArmX = -0.75 + s * 0.42;
+    } else {
+      // Boxing idle bounce
+      const b = Math.sin(phase);
+      bodyY = b * 0.032;
+      lArmX = -0.78 + b * 0.06; rArmX = -0.84 - b * 0.06;
+    }
+
+    // Root transform
+    let root = mat4Translate(mat4Identity(), x, y + bodyY, z);
+    root = mat4RotY(root, yaw + extraYaw);
+    root = mat4Scale(root, scale, scale, scale);
+    root = mat4Translate(root, 0, 0.88, 0);
+    if (bodyPitch) root = mat4RotX(root, bodyPitch);
+    if (bodyRoll)  root = mat4RotZ(root, bodyRoll);
+
+    // --- Pelvis & Waistband ---
+    part(root, MESH.capsule, 0, -0.02, 0, 0, 0, 1.5708, 0.27, 0.42, 0.25, S.pants, 0.82, 0, 0, flash);
+
+    // --- Legs + Chunky High-Top Sneakers ---
+    function drawLeg(side, hipX, kneeX) {
+      let hip = mat4Translate(root, side * 0.145, -0.08, 0);
+      hip = mat4RotX(hip, hipX);
+      // Thigh (baggy jogger silhouette)
+      part(hip, MESH.capsule, 0, -0.22, 0, 0, 0, 0, 0.20, 0.46, 0.21, S.pants, 0.85, 0, 0, flash);
+      // Shin
+      let knee = mat4Translate(hip, 0, -0.43, 0);
+      knee = mat4RotX(knee, kneeX);
+      part(knee, MESH.capsule, 0, -0.20, 0, 0, 0, 0, 0.165, 0.42, 0.175, S.pants, 0.85, 0, 0, flash);
+      // High-top sneaker upper + crisp white midsole!
+      part(knee, MESH.box, 0, -0.37, 0.05, 0, 0, 0, 0.16, 0.12, 0.29, S.shoe, 0.42, 0, 0, flash);
+      part(knee, MESH.box, 0, -0.43, 0.06, 0, 0, 0, 0.172, 0.045, 0.31, [0.95, 0.95, 0.96], 0.35, 0, 0, flash);
+    }
+    drawLeg(-1, lLegX, lKneeX);
+    drawLeg( 1, rLegX, rKneeX);
+
+    // --- Upper Torso (Hoodie / Varsity Jacket / Vest) ---
+    let torso = mat4Translate(root, 0, 0.08, 0);
+    if (torsoYaw) torso = mat4RotY(torso, torsoYaw);
+    // Athletic chest + tapered torso
+    part(torso, MESH.capsule, 0, 0.28, 0, 0, 0, 0, 0.46, 0.56, 0.29, S.top, 0.78, 0, 0, flash);
+    // Hoodie kangaroo pocket / chest accent
+    part(torso, MESH.box, 0, 0.12, 0.125, 0, 0, 0, 0.30, 0.15, 0.06, S.top2, 0.82, 0, 0, flash);
+    // Raised hoodie collar + hood resting behind shoulders
+    part(torso, MESH.torus, 0, 0.54, -0.02, 0.22, 0, 0, 0.34, 0.42, 0.34, S.top2, 0.82, 0, 0, flash);
+    // Hoodie drawstrings
+    part(torso, MESH.cyl, -0.055, 0.40, 0.145, 0.12, 0, 0.05, 0.018, 0.18, 0.018, [0.94, 0.92, 0.88], 0.5, 0, 0, flash);
+    part(torso, MESH.cyl,  0.055, 0.40, 0.145, 0.12, 0, -0.05, 0.018, 0.18, 0.018, [0.94, 0.92, 0.88], 0.5, 0, 0, flash);
+    // Metallic Gold Chain!
+    if (S.chain) {
+      part(torso, MESH.torus, 0, 0.47, 0.065, 0.72, 0, 0, 0.26, 0.24, 0.26, [0.98, 0.80, 0.24], 0.18, 0, 0, flash);
+    }
+
+    // --- Neck & Sculpted Head ---
+    let head = mat4Translate(torso, 0, 0.68, 0.01);
+    part(head, MESH.cyl, 0, -0.08, 0, 0, 0, 0, 0.13, 0.14, 0.13, S.skin, 0.62, 0, 0, flash);
+    part(head, MESH.sphere, 0, 0.07, 0, 0, 0, 0, 0.30, 0.33, 0.30, S.skin, 0.58, 0, 0, flash);
+    // Ears
+    part(head, MESH.sphere, -0.145, 0.06, 0, 0, 0, 0, 0.06, 0.08, 0.05, S.skin, 0.62, 0, 0, flash);
+    part(head, MESH.sphere,  0.145, 0.06, 0, 0, 0, 0, 0.06, 0.08, 0.05, S.skin, 0.62, 0, 0, flash);
+    // Expressive eyes / brows or Boss Gold Shades
+    if (S.shades) {
+      part(head, MESH.box, 0, 0.09, 0.135, 0, 0, 0, 0.25, 0.072, 0.05, [0.08, 0.08, 0.10], 0.12, 0, 0, flash);
+      part(head, MESH.box, 0, 0.125, 0.14, 0, 0, 0, 0.26, 0.018, 0.05, [0.96, 0.78, 0.22], 0.18, 0, 0, flash);
+    } else {
+      part(head, MESH.box, -0.058, 0.105, 0.136, 0, 0, -0.10, 0.07, 0.022, 0.03, [0.08, 0.07, 0.07], 0.7);
+      part(head, MESH.box,  0.058, 0.105, 0.136, 0, 0,  0.10, 0.07, 0.022, 0.03, [0.08, 0.07, 0.07], 0.7);
+      part(head, MESH.sphere, -0.055, 0.075, 0.138, 0, 0, 0, 0.032, 0.032, 0.02, [0.06, 0.06, 0.08], 0.2);
+      part(head, MESH.sphere,  0.055, 0.075, 0.138, 0, 0, 0, 0.032, 0.032, 0.02, [0.06, 0.06, 0.08], 0.2);
+    }
+    // Hair / Cap / Beanie / Headband
+    if (S.hatKind === "cap") {
+      part(head, MESH.sphere, 0, 0.13, -0.01, 0, 0, 0, 0.325, 0.24, 0.325, S.hat, 0.72, 0, 0, flash);
+      // Backwards snapback brim!
+      part(head, MESH.box, 0, 0.11, -0.16, 0.12, 0, 0, 0.24, 0.028, 0.17, S.hat, 0.65, 0, 0, flash);
+    } else if (S.hatKind === "beanie") {
+      part(head, MESH.sphere, 0, 0.15, -0.02, -0.18, 0, 0, 0.33, 0.28, 0.34, S.hat, 0.88, 0, 0, flash);
+      part(head, MESH.torus, 0, 0.12, -0.01, 0.12, 0, 0, 0.31, 0.38, 0.31, S.hat, 0.90, 0, 0, flash);
+    } else if (S.hatKind === "band") {
+      part(head, MESH.sphere, 0, 0.15, -0.01, 0, 0, 0, 0.31, 0.22, 0.31, [0.09, 0.08, 0.08], 0.85, 0, 0, flash);
+      part(head, MESH.torus, 0, 0.12, 0, 0, 0, 0, 0.31, 0.28, 0.31, S.hat, 0.75, 0, 0, flash);
+    } else {
+      // Crisp high-top fade
+      part(head, MESH.cyl, 0, 0.19, -0.01, 0, 0, 0, 0.27, 0.14, 0.28, [0.08, 0.07, 0.07], 0.88, 0, 0, flash);
+    }
+
+    // --- Articulated Arms + Boxing-Wrapped Fists ---
+    function drawArm(side, shX, shZ, elX) {
+      let sh = mat4Translate(torso, side * 0.285, 0.44, 0);
+      sh = mat4RotX(sh, shX);
+      sh = mat4RotZ(sh, shZ);
+      // Rounded shoulder deltoid + upper sleeve
+      part(sh, MESH.sphere, 0, 0, 0, 0, 0, 0, 0.17, 0.17, 0.17, S.top2, 0.75, 0, 0, flash);
+      part(sh, MESH.capsule, 0, -0.17, 0, 0, 0, 0, 0.145, 0.35, 0.145, S.top2, 0.78, 0, 0, flash);
+      let el = mat4Translate(sh, 0, -0.32, 0);
+      el = mat4RotX(el, elX);
+      part(el, MESH.capsule, 0, -0.15, 0, 0, 0, 0, 0.125, 0.31, 0.125, S.top, 0.78, 0, 0, flash);
+      // Taped boxing fist!
+      part(el, MESH.sphere, 0, -0.31, 0.02, 0, 0, 0, 0.135, 0.13, 0.145, S.wrap, 0.55, 0, 0, flash);
+    }
+    drawArm(-1, lArmX, lArmZ, lForeX);
+    drawArm( 1, rArmX, rArmZ, rForeX);
+
+    // Floating 3D enemy health bar above head
+    if (!isPlayer && state !== 8 && hpRatio < 0.999) {
+      const hy = y + 2.22 * scale;
+      part(mat4Identity(), MESH.box, x, hy, z, 0, 0, 0, 0.92, 0.10, 0.04, [0.08, 0.08, 0.12], 1.0, 1.0);
+      const w = Math.max(0.02, 0.86 * hpRatio);
+      part(mat4Identity(), MESH.box, x - (0.86 - w) * 0.5, hy, z + 0.025, 0, 0, 0, w, 0.065, 0.03,
+           hpRatio > 0.35 ? [0.96, 0.32, 0.26] : [1.0, 0.78, 0.18], 1.0, 1.35);
+    }
+  }
+
+  // =========================================================================
+  // 6. ATMOSPHERIC DUSK HOOD STREET BLOCK ARENA
+  // =========================================================================
+  function drawHoodArena(time) {
+    const I = mat4Identity();
+
+    // Wet-sheen asphalt street (uTexMode = 1)
+    part(I, MESH.box, 0, -0.25, 0, 0, 0, 0, 26, 0.5, 11.4, [0.16, 0.17, 0.20], 0.48, 0, 1.0);
+
+    // North & South concrete sidewalks + curbs (uTexMode = 3)
+    part(I, MESH.box, 0, -0.14, -7.2, 0, 0, 0, 26, 0.48, 3.4, [0.36, 0.35, 0.37], 0.85, 0, 3.0);
+    part(I, MESH.box, 0, -0.14,  6.8, 0, 0, 0, 26, 0.48, 2.6, [0.34, 0.33, 0.35], 0.85, 0, 3.0);
+
+    // --- BACK-LEFT: CORNER 24/7 BODEGA ---
+    part(I, MESH.box, -6.2, 2.4, -9.4, 0, 0, 0, 6.4, 5.2, 3.6, [0.46, 0.24, 0.20], 0.88, 0, 2.0);
+    // Striped bodega awning
+    part(I, MESH.box, -6.2, 2.35, -7.1, 0.26, 0, 0, 6.2, 0.18, 1.4, [0.78, 0.16, 0.18], 0.72);
+    part(I, MESH.box, -6.2, 2.42, -7.1, 0.26, 0, 0, 2.2, 0.19, 1.42, [0.94, 0.88, 0.78], 0.72);
+    // Glowing warm bodega storefront windows
+    part(I, MESH.box, -7.4, 1.2, -7.56, 0, 0, 0, 2.0, 1.6, 0.12, [1.0, 0.78, 0.42], 0.2, 1.15);
+    part(I, MESH.box, -4.8, 1.2, -7.56, 0, 0, 0, 1.6, 1.6, 0.12, [0.96, 0.72, 0.38], 0.2, 1.10);
+    // Glowing Neon "OPEN" sign bar!
+    const neonPulse = 1.25 + Math.sin(time * 5.0) * 0.12;
+    part(I, MESH.box, -6.2, 2.95, -7.52, 0, 0, 0, 2.8, 0.32, 0.14, [0.16, 0.92, 0.85], 0.1, neonPulse);
+    part(I, MESH.box, -6.2, 3.35, -7.52, 0, 0, 0, 3.6, 0.22, 0.12, [1.0, 0.28, 0.48], 0.1, 1.35);
+
+    // --- BACK-CENTER: CLASSIC BROWNSTONE APARTMENTS + STOOP ---
+    part(I, MESH.box, 0.0, 3.4, -9.8, 0, 0, 0, 5.8, 7.2, 3.8, [0.42, 0.26, 0.21], 0.90, 0, 2.0);
+    // Cornice ledge
+    part(I, MESH.box, 0.0, 6.9, -7.8, 0, 0, 0, 6.1, 0.36, 0.6, [0.28, 0.20, 0.18], 0.85);
+    // Front concrete stoop steps
+    part(I, MESH.box, 0.0, 0.22, -7.3, 0, 0, 0, 2.2, 0.44, 1.2, [0.44, 0.42, 0.40], 0.88);
+    part(I, MESH.box, 0.0, 0.50, -7.6, 0, 0, 0, 2.2, 0.50, 0.7, [0.44, 0.42, 0.40], 0.88);
+    // Lit upper apartment windows
+    const wins = [[-1.6, 4.8], [0.0, 4.8], [1.6, 4.8], [-1.6, 2.8], [1.6, 2.8]];
+    wins.forEach(([wx, wy], wi) => {
+      const lit = wi !== 1;
+      part(I, MESH.box, wx, wy, -7.86, 0, 0, 0, 0.95, 1.35, 0.12,
+           lit ? [1.0, 0.80, 0.45] : [0.16, 0.18, 0.26], 0.2, lit ? 1.1 : 0.0);
+    });
+
+    // --- BACK-RIGHT: STREET BASKETBALL COURT + HOOP ---
+    part(I, MESH.box, 6.5, 0.02, -8.5, 0, 0, 0, 6.2, 0.08, 4.2, [0.28, 0.34, 0.38], 0.82, 0, 3.0);
+    // Chain-link fence posts
+    for (let fx = 3.6; fx <= 9.6; fx += 2.0) {
+      part(I, MESH.cyl, fx, 1.5, -6.5, 0, 0, 0, 0.09, 3.0, 0.09, [0.55, 0.58, 0.62], 0.35);
+    }
+    part(I, MESH.box, 6.6, 2.95, -6.5, 0, 0, 0, 6.1, 0.08, 0.08, [0.55, 0.58, 0.62], 0.35);
+    // Basketball hoop pole, backboard & orange rim!
+    part(I, MESH.cyl, 6.5, 2.1, -9.6, 0, 0, 0, 0.16, 4.2, 0.16, [0.32, 0.34, 0.38], 0.4);
+    part(I, MESH.box, 6.5, 3.8, -9.15, 0, 0, 0, 1.7, 1.15, 0.10, [0.92, 0.92, 0.94], 0.3);
+    part(I, MESH.box, 6.5, 3.62, -9.08, 0, 0, 0, 0.58, 0.44, 0.04, [0.88, 0.24, 0.18], 0.4);
+    part(I, MESH.torus, 6.5, 3.38, -8.72, 0, 0, 0, 0.48, 0.14, 0.48, [0.96, 0.38, 0.12], 0.35);
+
+    // --- TWO GLOWING URBAN STREETLAMPS ---
+    for (const lx of [-4.6, 4.6]) {
+      part(I, MESH.cyl, lx, 2.4, -5.6, 0, 0, 0, 0.13, 4.8, 0.13, [0.22, 0.24, 0.28], 0.35);
+      part(I, MESH.box, lx, 4.75, -5.05, 0, 0, 0, 0.12, 0.10, 1.15, [0.24, 0.26, 0.30], 0.35);
+      part(I, MESH.sphere, lx, 4.62, -4.55, 0, 0, 0, 0.34, 0.18, 0.34, [1.0, 0.84, 0.46], 0.1, 1.65);
+    }
+
+    // --- PARKED RETRO 3D STREET COUPE (curbside) ---
+    const cx = -7.6, cz = -4.7;
+    part(I, MESH.box, cx, 0.52, cz, 0, 0, 0, 3.1, 0.62, 1.35, [0.16, 0.28, 0.48], 0.24);
+    part(I, MESH.box, cx - 0.15, 0.98, cz, 0, 0, 0, 1.65, 0.44, 1.16, [0.12, 0.20, 0.34], 0.18);
+    // Headlights & Taillights
+    part(I, MESH.box, cx + 1.56, 0.54, cz - 0.42, 0, 0, 0, 0.06, 0.16, 0.24, [1.0, 0.94, 0.72], 0.1, 1.6);
+    part(I, MESH.box, cx + 1.56, 0.54, cz + 0.42, 0, 0, 0, 0.06, 0.16, 0.24, [1.0, 0.94, 0.72], 0.1, 1.6);
+    part(I, MESH.box, cx - 1.56, 0.54, cz - 0.42, 0, 0, 0, 0.06, 0.16, 0.26, [1.0, 0.18, 0.18], 0.1, 1.5);
+    part(I, MESH.box, cx - 1.56, 0.54, cz + 0.42, 0, 0, 0, 0.06, 0.16, 0.26, [1.0, 0.18, 0.18], 0.1, 1.5);
+    for (const wx of [-0.95, 0.95]) for (const wz of [-0.66, 0.66]) {
+      part(I, MESH.cyl, cx + wx, 0.26, cz + wz, 1.5708, 0, 0, 0.50, 0.22, 0.50, [0.10, 0.10, 0.12], 0.8);
+      part(I, MESH.cyl, cx + wx, 0.26, cz + wz * 1.03, 1.5708, 0, 0, 0.26, 0.22, 0.26, [0.82, 0.84, 0.88], 0.2);
+    }
+
+    // Fire Hydrant + Metal Trash Barrel props
+    part(I, MESH.cyl, 3.2, 0.40, -5.5, 0, 0, 0, 0.24, 0.62, 0.24, [0.82, 0.16, 0.16], 0.35);
+    part(I, MESH.sphere, 3.2, 0.74, -5.5, 0, 0, 0, 0.26, 0.18, 0.26, [0.82, 0.16, 0.16], 0.35);
+    part(I, MESH.cyl, -2.9, 0.48, -5.8, 0, 0, 0, 0.56, 0.82, 0.56, [0.34, 0.36, 0.40], 0.45);
+  }
+
+  // =========================================================================
+  // 7. 3D HIT SPARKS, SHOCKWAVE RINGS & SCREEN-SPACE POPUPS
+  // =========================================================================
+  const sparks = [];
+  const rings = [];
+
+  function spawnSparks(x, y, z, col, count = 12, speed = 4.5) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2, up = Math.random() * 2.8 + 0.8;
+      sparks.push({
+        x, y, z,
+        vx: Math.cos(a) * (0.4 + Math.random()) * speed,
+        vy: up,
+        vz: Math.sin(a) * (0.4 + Math.random()) * speed,
+        life: 0.32 + Math.random() * 0.22,
+        maxLife: 0.54,
+        col
+      });
+    }
+  }
+  function spawnRing(x, y, z, col, maxR = 2.6) {
+    rings.push({ x, y, z, r: 0.3, maxR, life: 0.34, maxLife: 0.34, col });
+  }
+
+  let lastVP = mat4Identity();
+  function spawnPopup(wx, wy, wz, text, color) {
+    const v = [wx, wy, wz, 1];
+    const m = lastVP;
+    const cx = m[0]*v[0] + m[4]*v[1] + m[8]*v[2]  + m[12];
+    const cy = m[1]*v[0] + m[5]*v[1] + m[9]*v[2]  + m[13];
+    const cw = m[3]*v[0] + m[7]*v[1] + m[11]*v[2] + m[15];
+    if (cw <= 0.1) return;
+    const sx = ((cx / cw) * 0.5 + 0.5) * window.innerWidth;
+    const sy = (0.5 - (cy / cw) * 0.5) * window.innerHeight;
+    const el = document.createElement("div");
+    el.className = "pop";
+    el.textContent = text;
+    el.style.left = sx + "px";
+    el.style.top = sy + "px";
+    el.style.color = color;
+    document.getElementById("popups").appendChild(el);
+    setTimeout(() => el.remove(), 750);
+  }
+
+  function showBanner(text, ms = 1400) {
+    const b = document.getElementById("banner");
+    b.textContent = text;
+    b.classList.add("show");
+    clearTimeout(b._t);
+    b._t = setTimeout(() => b.classList.remove("show"), ms);
+  }
+
+  // =========================================================================
+  // 8. MOBILE-FIRST MULTI-TOUCH JOYSTICK + ACTION PAD + KEYBOARD
+  // =========================================================================
+  let joyX = 0, joyZ = 0, joyPid = null, joyOrigin = { x: 0, y: 0 };
+  const joyZone = document.getElementById("joy-zone");
+  const joyKnob = document.getElementById("joy-knob");
+  const joyBase = document.getElementById("joy-base");
+
+  function resetJoy() {
+    joyX = 0; joyZ = 0; joyPid = null;
+    joyKnob.style.transform = "translate(0px, 0px)";
+  }
+  joyZone.addEventListener("pointerdown", (e) => {
+    if (joyPid !== null) return;
+    e.preventDefault();
+    joyPid = e.pointerId;
+    joyZone.setPointerCapture(e.pointerId);
+    const r = joyBase.getBoundingClientRect();
+    joyOrigin = { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+    updateJoy(e.clientX, e.clientY);
+  });
+  joyZone.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== joyPid) return;
+    e.preventDefault();
+    updateJoy(e.clientX, e.clientY);
+  });
+  joyZone.addEventListener("pointerup", (e) => { if (e.pointerId === joyPid) resetJoy(); });
+  joyZone.addEventListener("pointercancel", (e) => { if (e.pointerId === joyPid) resetJoy(); });
+
+  function updateJoy(cx, cy) {
+    const dx = cx - joyOrigin.x, dy = cy - joyOrigin.y;
+    const maxR = 44;
+    const d = Math.hypot(dx, dy);
+    const cl = Math.min(d, maxR);
+    const nx = d > 1 ? dx / d : 0, ny = d > 1 ? dy / d : 0;
+    joyKnob.style.transform = `translate(${nx * cl}px, ${ny * cl}px)`;
+    joyX = nx * (cl / maxR);
+    joyZ = ny * (cl / maxR);
+  }
+
+  // Action buttons (edge-triggered taps for punch/kick/dodge/special, hold for block)
+  let pendingMask = 0, holdBlock = false;
+  function bindBtn(id, bit, isHold = false) {
+    const el = document.getElementById(id);
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      el.classList.add("pressed");
+      ensureAudio();
+      if (isHold) holdBlock = true;
+      else pendingMask |= bit;
+    });
+    const rel = () => {
+      el.classList.remove("pressed");
+      if (isHold) holdBlock = false;
+    };
+    el.addEventListener("pointerup", rel);
+    el.addEventListener("pointercancel", rel);
+    el.addEventListener("pointerleave", rel);
+  }
+  bindBtn("btn-punch",   1, false);
+  bindBtn("btn-kick",    2, false);
+  bindBtn("btn-block",   4, true);
+  bindBtn("btn-dodge",   8, false);
+  bindBtn("btn-special", 16, false);
+
+  // Desktop keyboard mirror
+  const keys = {};
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (!keys[k]) {
+      if (k === "j" || k === "z") pendingMask |= 1;
+      if (k === "k" || k === "x") pendingMask |= 2;
+      if (k === " ") { e.preventDefault(); pendingMask |= 8; }
+      if (k === "u" || k === "e") pendingMask |= 16;
+    }
+    keys[k] = true;
+    if (k === "l" || k === "shift") holdBlock = true;
+  });
+  window.addEventListener("keyup", (e) => {
+    const k = e.key.toLowerCase();
+    keys[k] = false;
+    if (k === "l" || k === "shift") holdBlock = false;
+  });
+
+  // =========================================================================
+  // 9. MAIN 60 FPS GAME LOOP (BLOOD WASM STEP + WEBGL RENDER)
+  // =========================================================================
+  let started = false, paused = false, lastWave = 1, lastGameMode = 0;
+  let camX = 0, camY = 5.4, camZ = 9.4;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.floor(window.innerWidth * dpr), h = Math.floor(window.innerHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
+
+  let prevT = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.04, (now - prevT) / 1000);
+    prevT = now;
+    const time = now * 0.001;
+    resize();
+
+    if (!wasm) return;
+
+    // 1. Gather input & step Blood WebAssembly engine!
+    if (started && !paused) {
+      let mx = joyX, mz = joyZ;
+      if (keys["a"] || keys["arrowleft"])  mx -= 1;
+      if (keys["d"] || keys["arrowright"]) mx += 1;
+      if (keys["w"] || keys["arrowup"])    mz -= 1;
+      if (keys["s"] || keys["arrowdown"])  mz += 1;
+      const ml = Math.hypot(mx, mz);
+      if (ml > 1) { mx /= ml; mz /= ml; }
+
+      const buttons = pendingMask | (holdBlock ? 4 : 0);
+      pendingMask = 0;
+
+      const t0 = performance.now();
+      wasm.game_step(statePtr, stateLen, dt, mx, mz, buttons);
+      lastTickUs = (performance.now() - t0) * 1000;
+    }
+
+    const s = getStateView();
+    const wave = Math.round(s[0]), score = Math.round(s[1]), combo = Math.round(s[2]);
+    const shake = s[5], hype = s[6], gameMode = Math.round(s[7]);
+    const ev = Math.round(s[9]), evX = s[10], evY = s[11], evZ = s[12], evDmg = Math.round(s[13]);
+
+    // Trigger juicy SFX, 3D sparks, and popups from Blood's event bitmask!
+    if (ev & 128) SFX.whoosh();
+    if (ev & 1)  { SFX.punch(); spawnSparks(evX, evY, evZ, [1.0, 0.85, 0.32], 10, 4.2); spawnPopup(evX, evY + 0.5, evZ, `${evDmg}`, "#fde047"); }
+    if (ev & 2)  { SFX.heavy(); spawnSparks(evX, evY, evZ, [1.0, 0.48, 0.16], 18, 6.0); spawnRing(evX, 0.08, evZ, [1.0, 0.55, 0.18], 2.2); spawnPopup(evX, evY + 0.6, evZ, `${evDmg}!`, "#fb923c"); }
+    if (ev & 4)  { SFX.parry(); spawnSparks(evX, evY, evZ, [0.35, 0.92, 1.0], 22, 6.5); spawnRing(evX, 0.10, evZ, [0.35, 0.95, 1.0], 2.8); spawnPopup(evX, evY + 0.8, evZ, "PERFECT PARRY!", "#38bdf8"); }
+    if (ev & 8)  { SFX.block(); spawnSparks(evX, evY, evZ, [0.65, 0.85, 1.0], 8, 3.2); spawnPopup(evX, evY + 0.5, evZ, "BLOCKED", "#93c5fd"); }
+    if (ev & 16) { SFX.special(); spawnSparks(evX, evY, evZ, [1.0, 0.88, 0.25], 28, 7.8); spawnRing(evX, 0.12, evZ, [1.0, 0.82, 0.18], 3.8); spawnPopup(evX, evY + 1.0, evZ, "HOOD FURY!!", "#fde047"); }
+    if (ev & 32) { SFX.ko(); spawnPopup(evX, evY + 0.9, evZ, "K.O.!", "#ff5c5c"); }
+    if (ev & 64) { SFX.hurt(); spawnSparks(evX, evY, evZ, [1.0, 0.24, 0.24], 12, 4.4); spawnPopup(evX, evY + 0.6, evZ, `-${evDmg}`, "#f87171"); }
+
+    // Wave / KO state transitions
+    if (wave !== lastWave) {
+      lastWave = wave;
+      showBanner((wave % 4 === 0) ? `BOSS WAVE ${wave}: KING ACE` : `WAVE ${wave}`, 1700);
+    }
+    if (gameMode !== lastGameMode) {
+      lastGameMode = gameMode;
+      if (gameMode === 2) showBanner("BLOCK CLEARED!", 1500);
+      if (gameMode === 1) {
+        document.getElementById("ko-wave").textContent = wave;
+        document.getElementById("ko-kos").textContent = Math.round(s[15]);
+        document.getElementById("ko-score").textContent = score.toLocaleString();
+        document.getElementById("ko-overlay").classList.remove("hidden");
+      }
+    }
+
+    // Update HUD DOM
+    const hp = Math.max(0, Math.round(s[23])), maxHp = Math.max(1, Math.round(s[24]));
+    document.getElementById("hp-text").textContent = `${hp} / ${maxHp}`;
+    document.getElementById("bar-hp").style.width = `${(hp / maxHp) * 100}%`;
+    document.getElementById("bar-stam").style.width = `${Math.max(0, Math.min(100, s[25]))}%`;
+    document.getElementById("bar-hype").style.width = `${Math.max(0, Math.min(100, hype))}%`;
+    document.getElementById("player-hud").classList.toggle("hype-ready", hype >= 99.5);
+    document.getElementById("btn-special").classList.toggle("ready", hype >= 99.5);
+    document.getElementById("wave-pill").textContent = (wave % 4 === 0) ? `BOSS WAVE ${wave}` : `WAVE ${wave}`;
+    document.getElementById("score-val").textContent = score.toLocaleString();
+    const cb = document.getElementById("combo-badge");
+    if (combo >= 2) { cb.textContent = `${combo}x COMBO!`; cb.classList.add("show"); }
+    else cb.classList.remove("show");
+    document.getElementById("wasm-us").textContent = lastTickUs.toFixed(1) + " \u00b5s";
+
+    // Update particles
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const p = sparks[i];
+      p.life -= dt;
+      p.vy -= 14.0 * dt;
+      p.x += p.vx * dt; p.y = Math.max(0.04, p.y + p.vy * dt); p.z += p.vz * dt;
+      if (p.life <= 0) sparks.splice(i, 1);
+    }
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i];
+      r.life -= dt;
+      r.r = 0.3 + (1 - r.life / r.maxLife) * r.maxR;
+      if (r.life <= 0) rings.splice(i, 1);
+    }
+
+    // 2. Smooth 3D Follow Camera (adapts FOV & distance cleanly for portrait mobile vs landscape!)
+    const px = s[16], py = s[17], pz = s[18];
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const isPortrait = aspect < 0.9;
+    const tgtX = px * 0.62;
+    const tgtY = isPortrait ? 6.6 : 5.1;
+    const tgtZ = pz + (isPortrait ? 10.8 : 8.4);
+    camX += (tgtX - camX) * Math.min(1, dt * 6);
+    camY += (tgtY - camY) * Math.min(1, dt * 6);
+    camZ += (tgtZ - camZ) * Math.min(1, dt * 6);
+
+    const sx = (Math.random() - 0.5) * shake * 0.65;
+    const sy = (Math.random() - 0.5) * shake * 0.45;
+
+    // Dusk twilight sky background
+    gl.clearColor(0.15, 0.12, 0.22, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const proj = mat4Persp((isPortrait ? 52 : 46) * Math.PI / 180, aspect, 0.2, 65.0);
+    const view = mat4LookAt(camX + sx, camY + sy, camZ, px * 0.68, 0.95, pz - 0.6);
+    lastVP = mat4Mul(proj, view);
+
+    gl.uniformMatrix4fv(LOC.uProj, false, proj);
+    gl.uniformMatrix4fv(LOC.uView, false, view);
+    gl.uniform3f(LOC.uCamPos, camX + sx, camY + sy, camZ);
+
+    // Draw Dusk Hood Street Block
+    drawHoodArena(time);
+
+    // Draw Player ("Dre")
+    drawFighter({
+      x: px, y: py, z: pz, yaw: s[22], scale: 1.02, style: STYLES.player,
+      state: Math.round(s[27]),
+      prog: s[29] > 0.01 ? s[28] / s[29] : 0,
+      phase: s[38], flash: s[35] * 4.0, isPlayer: true, hpRatio: hp / maxHp, time
+    });
+
+    // Draw Active Enemies from Blood WASM state
+    const eStyleList = [STYLES.e0, STYLES.e1, STYLES.e2, STYLES.e3, STYLES.boss];
+    for (let i = 0; i < 4; i++) {
+      const b = 40 + i * 24;
+      if (s[b + 0] < 0.5) continue;
+      const stId = Math.min(4, Math.max(0, Math.round(s[b + 20])));
+      const est = Math.round(s[b + 11]);
+      const eDur = Math.max(0.01, s[b + 13]);
+      drawFighter({
+        x: s[b + 2], y: s[b + 3], z: s[b + 4], yaw: s[b + 8], scale: s[b + 19],
+        style: eStyleList[stId], state: est,
+        prog: s[b + 12] / eDur,
+        phase: time * 7.5 + i * 1.7,
+        flash: s[b + 17] * 4.5,
+        isPlayer: false,
+        hpRatio: s[b + 9] / Math.max(1, s[b + 10]),
+        time
+      });
+    }
+
+    // Draw 3D Sparks & Shockwave Rings
+    const I = mat4Identity();
+    for (const p of sparks) {
+      const sc = 0.08 + 0.09 * (p.life / p.maxLife);
+      part(I, MESH.sphere, p.x, p.y, p.z, 0, 0, 0, sc, sc, sc, p.col, 0.2, 1.7);
+    }
+    for (const r of rings) {
+      part(I, MESH.ring, r.x, r.y, r.z, 0, 0, 0, r.r, 0.9, r.r, r.col, 0.2, 1.6);
+    }
+  }
+
+  // UI Button Wiring (supports click + mobile touch reliably)
+  function startFight(e) {
+    if (e) e.preventDefault();
+    if (started) return;
+    started = true;
+    document.getElementById("title-overlay").classList.add("hidden");
+    ensureAudio();
+    showBanner("WAVE 1 — FIGHT!", 1300);
+  }
+  const btnStart = document.getElementById("btn-start");
+  btnStart.addEventListener("click", startFight);
+  btnStart.addEventListener("touchend", startFight, { passive: false });
+
+  function retryFight(e) {
+    if (e) e.preventDefault();
+    ensureAudio();
+    if (wasm) wasm.game_init(statePtr, stateLen, (Date.now() & 0xFFFFFF) >>> 0);
+    lastWave = 1; lastGameMode = 0;
+    document.getElementById("ko-overlay").classList.add("hidden");
+    showBanner("WAVE 1 — FIGHT!", 1300);
+  }
+  const btnRetry = document.getElementById("btn-retry");
+  btnRetry.addEventListener("click", retryFight);
+  btnRetry.addEventListener("touchend", retryFight, { passive: false });
+
+  document.getElementById("btn-sfx").addEventListener("click", (e) => {
+    sfxOn = !sfxOn;
+    e.target.textContent = "SFX: " + (sfxOn ? "ON" : "OFF");
+  });
+  document.getElementById("btn-blood-info").addEventListener("click", () => {
+    paused = true;
+    document.getElementById("blood-overlay").classList.remove("hidden");
+  });
+  document.getElementById("btn-close-blood").addEventListener("click", () => {
+    paused = false;
+    document.getElementById("blood-overlay").classList.add("hidden");
+  });
+
+  initBloodWasm()
+    .then(() => requestAnimationFrame(frame))
+    .catch((err) => {
+      console.error("Blood WASM init error:", err);
+      showBanner("WASM INIT ERROR: " + (err && err.message ? err.message : err), 5000);
+    });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+Package {
+    name: "hood_engine"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["game_init", "game_step", "game_next_wave", "state_len"]
+    }
+}

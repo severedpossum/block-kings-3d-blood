@@ -1,0 +1,916 @@
+namespace hood_engine
+
+// =============================================================================
+// HOOD BRAWLER 3D - Core Combat, Physics & AI Engine written in Blood (WASM)
+// Zero-GC, ownership-checked deterministic 60Hz simulation shared via [f32]
+// =============================================================================
+
+// Shared flat f32 state buffer layout (136 floats = 544 bytes):
+// [0..15]   Header:
+//   0: wave         1: score        2: combo        3: combo_timer
+//   4: hitstop      5: shake        6: hype(0..100) 7: game_mode (0=play,1=ko,2=wave_clear)
+//   8: wave_timer   9: event_flags 10: event_x     11: event_y
+//  12: event_z     13: event_dmg   14: rng_f       15: total_kos
+//
+// [16..39]  Player (24 floats):
+//   +0: x          +1: y           +2: z           +3: vx
+//   +4: vy         +5: vz          +6: yaw         +7: hp
+//   +8: max_hp     +9: stamina    +10: max_stam   +11: state
+//  +12: state_t   +13: state_dur  +14: hit_done   +15: combo_step
+//  +16: combo_win +17: parry_win  +18: invuln_t   +19: flash_t
+//  +20: block_was +21: attack_id  +22: anim_phase +23: speed_norm
+//
+// [40..135] 4 Enemies x 24 floats (base = 40 + idx * 24):
+//   +0: active     +1: archetype   +2: x           +3: y
+//   +4: z          +5: vx          +6: vy          +7: vz
+//   +8: yaw        +9: hp         +10: max_hp     +11: state
+//  +12: state_t   +13: state_dur  +14: hit_done   +15: ai_cd
+//  +16: circle_d  +17: flash_t    +18: atk_kind   +19: scale
+//  +20: style_id  +21: dmg        +22: range      +23: move_spd
+
+// Player states
+priv const P_IDLE: f32    = 0.0
+priv const P_MOVE: f32    = 1.0
+priv const P_JAB: f32     = 2.0
+priv const P_CROSS: f32   = 3.0
+priv const P_UPPER: f32   = 4.0
+priv const P_KICK: f32    = 5.0
+priv const P_BLOCK: f32   = 6.0
+priv const P_DODGE: f32   = 7.0
+priv const P_HIT: f32     = 8.0
+priv const P_KO: f32      = 9.0
+priv const P_SPECIAL: f32 = 10.0
+
+// Enemy states
+priv const E_IDLE: f32     = 0.0
+priv const E_APPROACH: f32 = 1.0
+priv const E_CIRCLE: f32   = 2.0
+priv const E_WINDUP: f32   = 3.0
+priv const E_ATTACK: f32   = 4.0
+priv const E_RECOVER: f32  = 5.0
+priv const E_HIT: f32      = 6.0
+priv const E_STUNNED: f32  = 7.0
+priv const E_KO: f32       = 8.0
+
+// Arena bounds (street block court)
+priv const ARENA_X: f32 = 6.8
+priv const ARENA_Z: f32 = 4.6
+
+priv fn f_abs(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+priv fn f_min(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+priv fn f_max(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+priv fn f_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    f_min(hi, f_max(lo, x))
+}
+
+// Fast Newton-Raphson sqrt for wasm32 without external imports
+priv fn f_sqrt(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    let g: f32 = if x > 1.0 { x * 0.5 } else { 1.0 }
+    let i: u32 = 0
+    while i < 8 {
+        g = 0.5 * (g + x / g)
+        i += 1
+    }
+    g
+}
+
+// Fast atan2 approximation accurate to ~0.005 rad for character facing
+priv fn f_atan2(y: f32, x: f32) -> f32 {
+    let pi: f32 = 3.14159265
+    let half_pi: f32 = 1.57079632
+    if x == 0.0 {
+        if y > 0.0 { return half_pi }
+        if y < 0.0 { return -half_pi }
+        return 0.0
+    }
+    let abs_y: f32 = f_abs(y) + 0.000001
+    let r: f32 = 0.0
+    let angle: f32 = 0.0
+    if x >= 0.0 {
+        r = (x - abs_y) / (x + abs_y)
+        angle = 0.78539816 - 0.78539816 * r
+    } else {
+        r = (x + abs_y) / (abs_y - x)
+        angle = 2.35619449 - 0.78539816 * r
+    }
+    if y < 0.0 { -angle } else { angle }
+}
+
+priv fn wrap_angle(a: f32) -> f32 {
+    let pi: f32 = 3.14159265
+    let two_pi: f32 = 6.2831853
+    let r: f32 = a
+    while r > pi { r -= two_pi }
+    while r < -pi { r += two_pi }
+    r
+}
+
+priv fn lerp_angle(cur: f32, target: f32, t: f32) -> f32 {
+    let diff = wrap_angle(target - cur)
+    wrap_angle(cur + diff * f_clamp(t, 0.0, 1.0))
+}
+
+// Deterministic sin/cos (Bhaskara-style + Taylor polish) for facing vectors
+priv fn f_sin(x: f32) -> f32 {
+    let a = wrap_angle(x)
+    let b: f32 = 1.27323954 * a - 0.405284735 * a * f_abs(a)
+    0.225 * (b * f_abs(b) - b) + b
+}
+
+priv fn f_cos(x: f32) -> f32 {
+    f_sin(x + 1.57079632)
+}
+
+// Deterministic LCG PRNG stored in state[14]
+priv fn next_rand(mut s: [f32]) -> f32 {
+    let v: u64 = s[14].to_u64()
+    let n: u64 = (v * 1664525 + 1013904223) & 16777215
+    s[14] = n.to_f32()
+    n.to_f32() / 16777216.0
+}
+
+priv fn add_event(mut s: [f32], bit: u32, ex: f32, ey: f32, ez: f32, dmg: f32) {
+    let cur: u32 = s[9].to_u32()
+    s[9] = (cur | bit).to_f32()
+    if dmg >= s[13] {
+        s[10] = ex
+        s[11] = ey
+        s[12] = ez
+        s[13] = dmg
+    }
+}
+
+priv fn spawn_enemy(mut s: [f32], slot: u64, arch: u32, sx: f32, sz: f32, style_id: u32) {
+    let b: u64 = 40 + slot * 24
+    s[b + 0] = 1.0
+    s[b + 1] = arch.to_f32()
+    s[b + 2] = sx
+    s[b + 3] = 0.0
+    s[b + 4] = sz
+    s[b + 5] = 0.0
+    s[b + 6] = 0.0
+    s[b + 7] = 0.0
+    s[b + 8] = f_atan2(-sx, -sz)
+    s[b + 11] = E_APPROACH
+    s[b + 12] = 0.0
+    s[b + 13] = 0.6
+    s[b + 14] = 0.0
+    s[b + 15] = 0.4 + next_rand(mut s) * 0.6
+    s[b + 16] = if (slot & 1) == 0 { 1.0 } else { -1.0 }
+    s[b + 17] = 0.0
+    s[b + 18] = 0.0
+    s[b + 20] = style_id.to_f32()
+
+    let wave_bonus: f32 = (s[0] - 1.0) * 10.0
+    if arch == 0 {
+        // Street Brawler (balanced)
+        let hp: f32 = 75.0 + wave_bonus
+        s[b + 9] = hp
+        s[b + 10] = hp
+        s[b + 19] = 1.0
+        s[b + 21] = 11.0
+        s[b + 22] = 1.45
+        s[b + 23] = 2.85
+    } else if arch == 1 {
+        // Quick Striker (fast, agile)
+        let hp: f32 = 58.0 + wave_bonus * 0.8
+        s[b + 9] = hp
+        s[b + 10] = hp
+        s[b + 19] = 0.94
+        s[b + 21] = 9.0
+        s[b + 22] = 1.38
+        s[b + 23] = 3.55
+    } else if arch == 2 {
+        // Heavy Bruiser (tanky, big windup)
+        let hp: f32 = 120.0 + wave_bonus * 1.2
+        s[b + 9] = hp
+        s[b + 10] = hp
+        s[b + 19] = 1.14
+        s[b + 21] = 17.0
+        s[b + 22] = 1.65
+        s[b + 23] = 2.25
+    } else {
+        // Boss: King Ace (varsity jacket, lethal)
+        let hp: f32 = 185.0 + wave_bonus * 1.5
+        s[b + 9] = hp
+        s[b + 10] = hp
+        s[b + 19] = 1.18
+        s[b + 21] = 19.0
+        s[b + 22] = 1.72
+        s[b + 23] = 3.10
+    }
+}
+
+priv fn spawn_wave_enemies(mut s: [f32], wave: u32) {
+    // Clear all 4 enemy slots first
+    let i: u64 = 0
+    while i < 4 {
+        s[40 + i * 24] = 0.0
+        i += 1
+    }
+
+    if wave == 1 {
+        spawn_enemy(mut s, 0, 0, 3.6, -0.8, 0)
+        spawn_enemy(mut s, 1, 1, -3.4, -1.6, 1)
+    } else if wave == 2 {
+        spawn_enemy(mut s, 0, 0, 4.2, 0.9, 2)
+        spawn_enemy(mut s, 1, 1, -4.0, -0.8, 1)
+        spawn_enemy(mut s, 2, 0, 0.5, -3.4, 0)
+    } else if wave == 3 {
+        spawn_enemy(mut s, 0, 2, 4.4, -0.5, 3)
+        spawn_enemy(mut s, 1, 1, -4.2, 1.2, 1)
+        spawn_enemy(mut s, 2, 1, -1.2, -3.5, 2)
+    } else if (wave % 4) == 0 {
+        // Boss Wave: King Ace + 2 crew
+        spawn_enemy(mut s, 0, 3, 4.6, 0.0, 4)
+        spawn_enemy(mut s, 1, 1, -4.2, -1.8, 1)
+        spawn_enemy(mut s, 2, 0, -3.8, 1.9, 2)
+    } else {
+        spawn_enemy(mut s, 0, 2, 4.8, -1.2, 3)
+        spawn_enemy(mut s, 1, 1, -4.5, -1.5, 1)
+        spawn_enemy(mut s, 2, 0, 3.8, 2.2, 0)
+        spawn_enemy(mut s, 3, 1, -3.6, 2.4, 2)
+    }
+}
+
+priv fn find_nearest_enemy(s: [f32], px: f32, pz: f32) -> i32 {
+    let best: i32 = -1
+    let best_d2: f32 = 9999.0
+    let i: u64 = 0
+    while i < 4 {
+        let b: u64 = 40 + i * 24
+        if s[b + 0] > 0.5 && s[b + 11] != E_KO {
+            let dx = s[b + 2] - px
+            let dz = s[b + 4] - pz
+            let d2 = dx * dx + dz * dz
+            if d2 < best_d2 {
+                best_d2 = d2
+                best = i.to_i32()
+            }
+        }
+        i += 1
+    }
+    best
+}
+
+priv fn apply_player_attack_hit(mut s: [f32], range: f32, arc_cos: f32, dmg: f32, kb: f32, hit_bit: u32, hype_gain: f32, is_aoe: bool) {
+    let px = s[16]
+    let pz = s[18]
+    let pyaw = s[22]
+    let fx = f_sin(pyaw)
+    let fz = f_cos(pyaw)
+
+    let landed = false
+    let i: u64 = 0
+    while i < 4 {
+        let b: u64 = 40 + i * 24
+        if s[b + 0] > 0.5 && s[b + 11] != E_KO {
+            let dx = s[b + 2] - px
+            let dz = s[b + 4] - pz
+            let dist = f_sqrt(dx * dx + dz * dz)
+            if dist <= range {
+                let in_arc = is_aoe
+                if !in_arc {
+                    if dist < 0.35 {
+                        in_arc = true
+                    } else {
+                        let dot = (dx * fx + dz * fz) / dist
+                        if dot >= arc_cos {
+                            in_arc = true
+                        }
+                    }
+                }
+                if in_arc {
+                    landed = true
+                    let mult: f32 = if s[b + 11] == E_STUNNED { 1.45 } else { 1.0 }
+                    let final_dmg = dmg * mult
+                    s[b + 9] = f_max(0.0, s[b + 9] - final_dmg)
+                    s[b + 17] = 0.22 // white/gold hit flash
+
+                    // Knockback away from player
+                    let nx: f32 = if dist > 0.05 { dx / dist } else { fx }
+                    let nz: f32 = if dist > 0.05 { dz / dist } else { fz }
+                    s[b + 5] = nx * kb
+                    s[b + 7] = nz * kb
+                    if kb > 5.0 {
+                        s[b + 6] = 3.2 // slight launch pop on uppercut/special
+                    }
+
+                    // Combo & score & hype
+                    s[2] = s[2] + 1.0
+                    s[3] = 2.6
+                    let combo_mult: f32 = 1.0 + f_min(s[2], 12.0) * 0.15
+                    s[1] = s[1] + final_dmg * 10.0 * combo_mult
+                    s[6] = f_min(100.0, s[6] + hype_gain)
+
+                    add_event(mut s, hit_bit, s[b + 2], s[b + 3] + 1.25, s[b + 4], final_dmg)
+
+                    if s[b + 9] <= 0.0 {
+                        s[b + 11] = E_KO
+                        s[b + 12] = 0.0
+                        s[b + 13] = 1.2
+                        s[b + 5] = nx * (kb + 2.8)
+                        s[b + 6] = 3.8
+                        s[b + 7] = nz * (kb + 2.8)
+                        s[15] = s[15] + 1.0
+                        s[1] = s[1] + 250.0
+                        s[4] = f_max(s[4], 0.10)
+                        s[5] = f_max(s[5], 0.45)
+                        add_event(mut s, 32, s[b + 2], 1.1, s[b + 4], final_dmg)
+                    } else {
+                        s[b + 11] = E_HIT
+                        s[b + 12] = 0.0
+                        s[b + 13] = if kb > 4.5 { 0.42 } else { 0.26 }
+                        s[b + 14] = 0.0
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+
+    if landed {
+        s[4] = f_max(s[4], if kb > 5.0 { 0.075 } else { 0.042 })
+        s[5] = f_max(s[5], if kb > 5.0 { 0.34 } else { 0.16 })
+    }
+}
+
+priv fn step_player(mut s: [f32], dt: f32, move_x: f32, move_z: f32, buttons: u32) {
+    let p_state = s[27]
+    if p_state == P_KO {
+        s[28] = s[28] + dt
+        return
+    }
+
+    // Timers
+    if s[32] > 0.0 { s[32] = f_max(0.0, s[32] - dt) } // combo_win
+    if s[33] > 0.0 { s[33] = f_max(0.0, s[33] - dt) } // parry_win
+    if s[34] > 0.0 { s[34] = f_max(0.0, s[34] - dt) } // invuln_t
+    if s[35] > 0.0 { s[35] = f_max(0.0, s[35] - dt) } // flash_t
+
+    let btn_punch   = (buttons & 1) != 0
+    let btn_kick    = (buttons & 2) != 0
+    let btn_block   = (buttons & 4) != 0
+    let btn_dodge   = (buttons & 8) != 0
+    let btn_special = (buttons & 16) != 0
+
+    let was_blocking = s[36] > 0.5
+    s[36] = if btn_block { 1.0 } else { 0.0 }
+
+    // Stamina regen when not dodging/blocking
+    if p_state == P_IDLE || p_state == P_MOVE {
+        s[25] = f_min(s[26], s[25] + 28.0 * dt)
+    } else if p_state == P_BLOCK {
+        s[25] = f_min(s[26], s[25] + 8.0 * dt)
+    }
+
+    // Check if player can start a new action
+    let can_act = p_state == P_IDLE || p_state == P_MOVE || p_state == P_BLOCK
+    // Allow combo cancel near end of jab/cross
+    let can_combo_cancel = (p_state == P_JAB || p_state == P_CROSS) && s[28] >= s[29] * 0.62
+
+    // 1. Special Move ("Hood Fury" 360 Tornado Uppercut) when Hype == 100
+    if btn_special && s[6] >= 99.5 && (can_act || can_combo_cancel) {
+        s[6] = 0.0
+        s[27] = P_SPECIAL
+        s[28] = 0.0
+        s[29] = 0.56
+        s[30] = 0.0
+        s[34] = 0.55 // invincible during special
+        s[20] = 4.6  // upward hop
+        s[5] = 0.40
+        add_event(mut s, 16, s[16], 1.2, s[18], 38.0)
+    } else if btn_dodge && s[25] >= 24.0 && (can_act || can_combo_cancel) {
+        // 2. Dodge Roll with i-frames
+        s[25] = s[25] - 24.0
+        s[27] = P_DODGE
+        s[28] = 0.0
+        s[29] = 0.34
+        s[34] = 0.30
+        let ml = f_sqrt(move_x * move_x + move_z * move_z)
+        let dx: f32 = if ml > 0.15 { move_x / ml } else { f_sin(s[22]) }
+        let dz: f32 = if ml > 0.15 { move_z / ml } else { f_cos(s[22]) }
+        s[19] = dx * 8.4
+        s[21] = dz * 8.4
+        s[22] = f_atan2(dx, dz)
+        add_event(mut s, 128, s[16], 0.9, s[18], 0.0)
+    } else if btn_punch && (can_act || can_combo_cancel) {
+        // 3. 3-Hit Boxing Combo: Jab -> Cross -> Uppercut
+        let step: f32 = if s[32] > 0.0 { s[31] + 1.0 } else { 0.0 }
+        let next_step: f32 = if step >= 3.0 { 0.0 } else { step }
+        s[31] = next_step
+        s[32] = 0.72
+        s[28] = 0.0
+        s[30] = 0.0
+
+        // Soft auto-aim toward nearest enemy within 3.8m (huge for mobile feel!)
+        let ne = find_nearest_enemy(s, s[16], s[18])
+        if ne >= 0 {
+            let eb: u64 = 40 + ne.to_u64() * 24
+            let dx = s[eb + 2] - s[16]
+            let dz = s[eb + 4] - s[18]
+            let d = f_sqrt(dx * dx + dz * dz)
+            if d < 3.8 && d > 0.05 {
+                s[22] = f_atan2(dx, dz)
+            }
+        }
+        let fx = f_sin(s[22])
+        let fz = f_cos(s[22])
+
+        if next_step < 0.5 {
+            s[27] = P_JAB
+            s[29] = 0.24
+            s[19] = fx * 2.2
+            s[21] = fz * 2.2
+        } else if next_step < 1.5 {
+            s[27] = P_CROSS
+            s[29] = 0.28
+            s[19] = fx * 2.9
+            s[21] = fz * 2.9
+        } else {
+            s[27] = P_UPPER
+            s[29] = 0.40
+            s[19] = fx * 3.4
+            s[21] = fz * 3.4
+            s[20] = 2.6
+        }
+        add_event(mut s, 128, s[16], 1.2, s[18], 0.0)
+    } else if btn_kick && s[25] >= 16.0 && (can_act || can_combo_cancel) {
+        // 4. Heavy Spinning Kick
+        s[25] = s[25] - 16.0
+        s[27] = P_KICK
+        s[28] = 0.0
+        s[29] = 0.42
+        s[30] = 0.0
+        s[31] = 0.0
+        let ne = find_nearest_enemy(s, s[16], s[18])
+        if ne >= 0 {
+            let eb: u64 = 40 + ne.to_u64() * 24
+            let dx = s[eb + 2] - s[16]
+            let dz = s[eb + 4] - s[18]
+            let d = f_sqrt(dx * dx + dz * dz)
+            if d < 4.0 && d > 0.05 {
+                s[22] = f_atan2(dx, dz)
+            }
+        }
+        s[19] = f_sin(s[22]) * 3.8
+        s[21] = f_cos(s[22]) * 3.8
+        add_event(mut s, 128, s[16], 1.0, s[18], 0.0)
+    } else if btn_block && can_act {
+        // 5. Block & Perfect Parry initiation
+        if !was_blocking {
+            s[33] = 0.22 // 220ms perfect parry window!
+        }
+        s[27] = P_BLOCK
+        s[28] = s[28] + dt
+        s[19] = s[19] * 0.8
+        s[21] = s[21] * 0.8
+    }
+
+    // Update current state
+    let cur = s[27]
+    if cur == P_IDLE || cur == P_MOVE {
+        let ml = f_sqrt(move_x * move_x + move_z * move_z)
+        if ml > 0.10 {
+            let clamped = f_min(1.0, ml)
+            let nx = move_x / ml
+            let nz = move_z / ml
+            let spd: f32 = 4.65 * clamped
+            s[19] = nx * spd
+            s[21] = nz * spd
+            let target_yaw = f_atan2(nx, nz)
+            s[22] = lerp_angle(s[22], target_yaw, 14.0 * dt)
+            s[27] = P_MOVE
+            s[38] = s[38] + dt * 9.5 * clamped
+            s[39] = clamped
+        } else {
+            s[19] = s[19] * 0.72
+            s[21] = s[21] * 0.72
+            s[27] = P_IDLE
+            s[38] = s[38] + dt * 3.2
+            s[39] = 0.0
+        }
+    } else if cur == P_BLOCK {
+        if !btn_block {
+            s[27] = P_IDLE
+            s[28] = 0.0
+        }
+    } else {
+        // Timed action state (attacks, dodge, hit)
+        s[28] = s[28] + dt
+        let progress = s[28] / f_max(0.01, s[29])
+
+        // Trigger active hit frames once per attack
+        if s[30] < 0.5 {
+            if cur == P_JAB && progress >= 0.35 {
+                s[30] = 1.0
+                apply_player_attack_hit(mut s, 1.78, 0.25, 13.0, 2.8, 1, 9.0, false)
+            } else if cur == P_CROSS && progress >= 0.38 {
+                s[30] = 1.0
+                apply_player_attack_hit(mut s, 1.92, 0.20, 18.0, 4.1, 1, 12.0, false)
+            } else if cur == P_UPPER && progress >= 0.40 {
+                s[30] = 1.0
+                apply_player_attack_hit(mut s, 2.05, 0.10, 26.0, 6.2, 2, 16.0, false)
+            } else if cur == P_KICK && progress >= 0.42 {
+                s[30] = 1.0
+                apply_player_attack_hit(mut s, 2.28, -0.15, 28.0, 7.0, 2, 16.0, false)
+            } else if cur == P_SPECIAL && progress >= 0.32 {
+                s[30] = 1.0
+                apply_player_attack_hit(mut s, 3.20, -1.0, 44.0, 8.6, 16, 0.0, true)
+            }
+        }
+
+        // Velocity friction during actions
+        let drag: f32 = if cur == P_DODGE { 0.94 } else { 0.84 }
+        s[19] = s[19] * drag
+        s[21] = s[21] * drag
+
+        if s[28] >= s[29] {
+            s[27] = P_IDLE
+            s[28] = 0.0
+            s[30] = 0.0
+        }
+    }
+
+    // Integrate player position + gravity
+    s[16] = f_clamp(s[16] + s[19] * dt, -ARENA_X, ARENA_X)
+    s[18] = f_clamp(s[18] + s[21] * dt, -ARENA_Z, ARENA_Z)
+    s[20] = s[20] - 18.0 * dt
+    s[17] = s[17] + s[20] * dt
+    if s[17] < 0.0 {
+        s[17] = 0.0
+        s[20] = 0.0
+    }
+}
+
+priv fn step_enemies(mut s: [f32], dt: f32) {
+    let px = s[16]
+    let pz = s[18]
+    let p_state = s[27]
+
+    // Count how many enemies are currently winding up / attacking (max 1 at a time for fair mobile combat!)
+    let attackers: u32 = 0
+    let c: u64 = 0
+    while c < 4 {
+        let cb: u64 = 40 + c * 24
+        if s[cb + 0] > 0.5 && (s[cb + 11] == E_WINDUP || s[cb + 11] == E_ATTACK) {
+            attackers += 1
+        }
+        c += 1
+    }
+
+    let i: u64 = 0
+    while i < 4 {
+        let b: u64 = 40 + i * 24
+        if s[b + 0] > 0.5 {
+            if s[b + 17] > 0.0 { s[b + 17] = f_max(0.0, s[b + 17] - dt) }
+            if s[b + 15] > 0.0 { s[b + 15] = f_max(0.0, s[b + 15] - dt) }
+
+            let est = s[b + 11]
+            let dx = px - s[b + 2]
+            let dz = pz - s[b + 4]
+            let dist = f_sqrt(dx * dx + dz * dz)
+            let nx: f32 = if dist > 0.05 { dx / dist } else { 0.0 }
+            let nz: f32 = if dist > 0.05 { dz / dist } else { 1.0 }
+            let to_player_yaw = f_atan2(nx, nz)
+
+            if est == E_KO {
+                s[b + 12] = s[b + 12] + dt
+                s[b + 5] = s[b + 5] * 0.88
+                s[b + 7] = s[b + 7] * 0.88
+            } else if est == E_HIT || est == E_STUNNED {
+                s[b + 12] = s[b + 12] + dt
+                s[b + 5] = s[b + 5] * 0.84
+                s[b + 7] = s[b + 7] * 0.84
+                if s[b + 12] >= s[b + 13] {
+                    s[b + 11] = E_APPROACH
+                    s[b + 12] = 0.0
+                    s[b + 15] = 0.45
+                }
+            } else if est == E_WINDUP {
+                // Telegraphed windup so player can read & Perfect Parry or Dodge!
+                s[b + 8] = lerp_angle(s[b + 8], to_player_yaw, 10.0 * dt)
+                s[b + 5] = s[b + 5] * 0.78
+                s[b + 7] = s[b + 7] * 0.78
+                s[b + 12] = s[b + 12] + dt
+                if s[b + 12] >= s[b + 13] {
+                    s[b + 11] = E_ATTACK
+                    s[b + 12] = 0.0
+                    s[b + 13] = 0.28
+                    s[b + 14] = 0.0
+                    s[b + 5] = nx * 3.4
+                    s[b + 7] = nz * 3.4
+                    add_event(mut s, 128, s[b + 2], 1.2, s[b + 4], 0.0)
+                }
+            } else if est == E_ATTACK {
+                s[b + 12] = s[b + 12] + dt
+                s[b + 5] = s[b + 5] * 0.86
+                s[b + 7] = s[b + 7] * 0.86
+
+                // Active strike frame
+                if s[b + 14] < 0.5 && s[b + 12] >= 0.09 {
+                    s[b + 14] = 1.0
+                    if dist <= s[b + 22] + 0.35 && p_state != P_KO && s[34] <= 0.0 {
+                        let dmg = s[b + 21]
+                        if p_state == P_BLOCK && s[33] > 0.0 {
+                            // PERFECT PARRY!! Stun attacker + gain Hype + shockwave!
+                            s[b + 11] = E_STUNNED
+                            s[b + 12] = 0.0
+                            s[b + 13] = 1.65
+                            s[b + 5] = -nx * 4.5
+                            s[b + 7] = -nz * 4.5
+                            s[6] = f_min(100.0, s[6] + 28.0)
+                            s[1] = s[1] + 150.0
+                            s[4] = 0.10
+                            s[5] = 0.32
+                            add_event(mut s, 4, px, 1.3, pz, 0.0)
+                        } else if p_state == P_BLOCK && s[25] >= 12.0 {
+                            // Standard Guard Block (chip damage + stamina drain)
+                            s[25] = f_max(0.0, s[25] - 14.0)
+                            s[23] = f_max(1.0, s[23] - dmg * 0.22)
+                            s[19] = nx * 2.6
+                            s[21] = nz * 2.6
+                            s[5] = 0.12
+                            add_event(mut s, 8, px, 1.25, pz, dmg * 0.22)
+                        } else {
+                            // Player takes hit!
+                            s[23] = f_max(0.0, s[23] - dmg)
+                            s[35] = 0.25
+                            s[2] = 0.0 // reset combo
+                            s[19] = nx * 4.4
+                            s[21] = nz * 4.4
+                            s[4] = 0.06
+                            s[5] = 0.30
+                            add_event(mut s, 64, px, 1.25, pz, dmg)
+                            if s[23] <= 0.0 {
+                                s[27] = P_KO
+                                s[28] = 0.0
+                                s[7] = 1.0 // Game Over
+                            } else {
+                                s[27] = P_HIT
+                                s[28] = 0.0
+                                s[29] = 0.28
+                            }
+                        }
+                    }
+                }
+
+                if s[b + 11] == E_ATTACK && s[b + 12] >= s[b + 13] {
+                    s[b + 11] = E_RECOVER
+                    s[b + 12] = 0.0
+                    s[b + 13] = 0.45
+                }
+            } else if est == E_RECOVER {
+                s[b + 12] = s[b + 12] + dt
+                s[b + 5] = s[b + 5] * 0.80
+                s[b + 7] = s[b + 7] * 0.80
+                if s[b + 12] >= s[b + 13] {
+                    s[b + 11] = E_CIRCLE
+                    s[b + 12] = 0.0
+                    s[b + 13] = 0.65 + next_rand(mut s) * 0.6
+                    s[b + 15] = 0.65 + next_rand(mut s) * 0.7
+                }
+            } else {
+                // APPROACH or CIRCLE
+                s[b + 8] = lerp_angle(s[b + 8], to_player_yaw, 8.0 * dt)
+                let spd = s[b + 23]
+                let atk_range = s[b + 22]
+
+                if dist > atk_range * 1.05 {
+                    s[b + 11] = E_APPROACH
+                    s[b + 5] = nx * spd
+                    s[b + 7] = nz * spd
+                } else if attackers < 1 && s[b + 15] <= 0.0 && p_state != P_KO {
+                    // Start telegraphed attack!
+                    attackers += 1
+                    s[b + 11] = E_WINDUP
+                    s[b + 12] = 0.0
+                    let heavy = next_rand(mut s) > 0.62
+                    s[b + 18] = if heavy { 1.0 } else { 0.0 }
+                    // Longer windup on heavy/bruiser so player can read it cleanly
+                    let arch = s[b + 1]
+                    let base_wu: f32 = if arch > 1.5 { 0.52 } else { 0.38 }
+                    s[b + 13] = if heavy { base_wu + 0.14 } else { base_wu }
+                    s[b + 5] = 0.0
+                    s[b + 7] = 0.0
+                } else {
+                    // Strafe / circle menacingly around Sophia/Player
+                    s[b + 11] = E_CIRCLE
+                    let cdir = s[b + 16]
+                    let sx = -nz * cdir
+                    let sz = nx * cdir
+                    let pull: f32 = if dist < atk_range * 0.75 { -0.5 } else { 0.15 }
+                    s[b + 5] = (sx * 0.72 + nx * pull) * spd * 0.75
+                    s[b + 7] = (sz * 0.72 + nz * pull) * spd * 0.75
+                    s[b + 12] = s[b + 12] + dt
+                }
+            }
+
+            // Soft enemy-enemy separation so models never clip into each other
+            if s[b + 11] != E_KO {
+                let j: u64 = 0
+                while j < 4 {
+                    if j != i {
+                        let jb: u64 = 40 + j * 24
+                        if s[jb + 0] > 0.5 && s[jb + 11] != E_KO {
+                            let sdx = s[b + 2] - s[jb + 2]
+                            let sdz = s[b + 4] - s[jb + 4]
+                            let sd = f_sqrt(sdx * sdx + sdz * sdz)
+                            if sd < 1.15 && sd > 0.01 {
+                                let push = (1.15 - sd) * 3.8
+                                s[b + 5] = s[b + 5] + (sdx / sd) * push
+                                s[b + 7] = s[b + 7] + (sdz / sd) * push
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+
+            // Integrate enemy physics
+            s[b + 2] = f_clamp(s[b + 2] + s[b + 5] * dt, -ARENA_X, ARENA_X)
+            s[b + 4] = f_clamp(s[b + 4] + s[b + 7] * dt, -ARENA_Z, ARENA_Z)
+            s[b + 6] = s[b + 6] - 18.0 * dt
+            s[b + 3] = s[b + 3] + s[b + 6] * dt
+            if s[b + 3] < 0.0 {
+                s[b + 3] = 0.0
+                s[b + 6] = 0.0
+            }
+        }
+        i += 1
+    }
+}
+
+// =============================================================================
+// EXPORTED WASM API
+// =============================================================================
+
+@export("state_len")
+pub fn state_len() -> u32 {
+    136
+}
+
+@export("game_init")
+pub fn game_init(mut s: [f32], seed: u32) -> u32 {
+    if s.len() < 136 {
+        return 0
+    }
+    let i: u64 = 0
+    while i < 136 {
+        s[i] = 0.0
+        i += 1
+    }
+    s[0] = 1.0 // Wave 1
+    s[14] = (seed & 16777215).to_f32()
+
+    // Player init
+    s[16] = 0.0     // x
+    s[17] = 0.0     // y
+    s[18] = 1.4     // z
+    s[22] = 3.14159 // facing into the street
+    s[23] = 100.0   // hp
+    s[24] = 100.0   // max_hp
+    s[25] = 100.0   // stamina
+    s[26] = 100.0   // max_stamina
+    s[27] = P_IDLE
+
+    spawn_wave_enemies(mut s, 1)
+    1
+}
+
+@export("game_next_wave")
+pub fn game_next_wave(mut s: [f32]) -> u32 {
+    if s.len() < 136 {
+        return 0
+    }
+    let next_w: u32 = s[0].to_u32() + 1
+    s[0] = next_w.to_f32()
+    s[7] = 0.0
+    s[8] = 0.0
+    // Reward player with partial heal & stamina refill
+    s[23] = f_min(s[24], s[23] + 30.0)
+    s[25] = s[26]
+    spawn_wave_enemies(mut s, next_w)
+    next_w
+}
+
+@export("game_step")
+pub fn game_step(mut s: [f32], dt_in: f32, move_x: f32, move_z: f32, buttons: u32) -> u32 {
+    if s.len() < 136 {
+        return 0
+    }
+    // Clear single-frame event bus
+    s[9] = 0.0
+    s[13] = 0.0
+
+    let dt = f_clamp(dt_in, 0.001, 0.05)
+
+    // Decay screen shake & combo timer
+    if s[5] > 0.0 { s[5] = f_max(0.0, s[5] - dt * 2.4) }
+    if s[3] > 0.0 {
+        s[3] = f_max(0.0, s[3] - dt)
+        if s[3] <= 0.0 { s[2] = 0.0 }
+    }
+
+    // Hitstop freeze frames for juicy arcade impact!
+    if s[4] > 0.0 {
+        s[4] = f_max(0.0, s[4] - dt)
+        return 1
+    }
+
+    // Wave clear transition timer
+    if s[7] > 1.5 {
+        s[8] = s[8] - dt
+        step_player(mut s, dt, move_x, move_z, buttons & 12) // allow moving/dodging during wave banner
+        if s[8] <= 0.0 {
+            let _ = game_next_wave(mut s)
+        }
+        return 1
+    }
+
+    if s[7] > 0.5 {
+        // KO state
+        step_player(mut s, dt, 0.0, 0.0, 0)
+        return 1
+    }
+
+    step_player(mut s, dt, move_x, move_z, buttons)
+    step_enemies(mut s, dt)
+
+    // Check if all enemies in wave are KO'd
+    let alive: u32 = 0
+    let i: u64 = 0
+    while i < 4 {
+        let b: u64 = 40 + i * 24
+        if s[b + 0] > 0.5 && s[b + 11] != E_KO {
+            alive += 1
+        }
+        i += 1
+    }
+    if alive == 0 {
+        s[7] = 2.0 // Wave Clear banner
+        s[8] = 1.9
+        s[1] = s[1] + 500.0 * s[0]
+    }
+    1
+}
+
+// =============================================================================
+// BUILT-IN BLOOD UNIT TESTS (verified with `blood test`!)
+// =============================================================================
+
+test "init spawns wave 1 with full player hp and 2 enemies" {
+    let s: Vec<f32> = Vec.filled(136, 0.0)
+    assert game_init(mut s, 42) == 1
+    assert s[0] == 1.0
+    assert s[23] == 100.0
+    assert s[40] == 1.0
+    assert s[64] == 1.0
+    assert s[88] == 0.0
+}
+
+test "player punch combo damages nearby enemy and builds hype" {
+    let s: Vec<f32> = Vec.filled(136, 0.0)
+    let _ = game_init(mut s, 7)
+    // Place enemy 0 right in front of player
+    s[42] = 0.0
+    s[44] = 0.2
+    let start_hp = s[49]
+    let _ = game_step(mut s, 0.016, 0.0, 0.0, 1) // start jab
+    let i: u32 = 0
+    while i < 12 {
+        let _ = game_step(mut s, 0.016, 0.0, 0.0, 0)
+        i += 1
+    }
+    assert s[49] < start_hp
+    assert s[2] >= 1.0
+    assert s[6] > 0.0
+}
+
+test "perfect parry stuns attacking enemy and grants hype" {
+    let s: Vec<f32> = Vec.filled(136, 0.0)
+    let _ = game_init(mut s, 99)
+    // Put enemy 0 in attack state right next to player
+    s[42] = 0.0
+    s[44] = 0.6
+    s[51] = E_ATTACK
+    s[52] = 0.08
+    s[53] = 0.28
+    s[54] = 0.0
+    // Player presses block right on time!
+    let _ = game_step(mut s, 0.02, 0.0, 0.0, 4)
+    assert s[51] == E_STUNNED
+    assert s[6] >= 25.0
+}
